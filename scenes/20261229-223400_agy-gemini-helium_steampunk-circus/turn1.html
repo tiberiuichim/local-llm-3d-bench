@@ -1,0 +1,2768 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
+<script type="importmap">
+{
+  "imports": {
+    "three": "../../vendor/three/build/three.module.min.js",
+    "three/addons/": "../../vendor/three/examples/jsm/"
+  }
+}
+</script>
+
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Cirque Chronos — Victorian Steampunk Big Top</title>
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+    html, body {
+      width: 100vw;
+      height: 100vh;
+      overflow: hidden;
+      background: #0d080a;
+      color: #f0dfbe;
+      font-family: Georgia, "Times New Roman", serif;
+      -webkit-font-smoothing: antialiased;
+      touch-action: none;
+    }
+    canvas {
+      display: block;
+      width: 100vw;
+      height: 100vh;
+      touch-action: none;
+    }
+    .hud-title {
+      position: fixed;
+      left: 16px;
+      bottom: 16px;
+      pointer-events: none;
+      padding: 9px 14px;
+      background: rgba(20, 11, 13, 0.58);
+      border: 1px solid rgba(201, 152, 74, 0.45);
+      border-radius: 6px;
+      box-shadow: 0 4px 20px rgba(0, 0, 0, 0.45);
+      backdrop-filter: blur(4px);
+      -webkit-backdrop-filter: blur(4px);
+    }
+    .hud-title h1 {
+      font-size: 14px;
+      letter-spacing: 0.14em;
+      text-transform: uppercase;
+      color: #e9c47c;
+      font-weight: 600;
+      line-height: 1.2;
+    }
+    .hud-title p {
+      font-size: 10.5px;
+      letter-spacing: 0.08em;
+      color: rgba(235, 214, 178, 0.72);
+      margin-top: 3px;
+    }
+    .hud-controls {
+      position: fixed;
+      right: 16px;
+      bottom: 16px;
+      display: flex;
+      gap: 6px;
+      flex-wrap: wrap;
+      justify-content: flex-end;
+      max-width: 55vw;
+    }
+    .hud-btn {
+      appearance: none;
+      background: rgba(22, 12, 14, 0.62);
+      color: #e6cb91;
+      border: 1px solid rgba(201, 152, 74, 0.42);
+      border-radius: 5px;
+      padding: 6px 10px;
+      font-family: Georgia, "Times New Roman", serif;
+      font-size: 11px;
+      letter-spacing: 0.07em;
+      text-transform: uppercase;
+      cursor: pointer;
+      transition: background 0.18s ease, border-color 0.18s ease, color 0.18s ease;
+      backdrop-filter: blur(4px);
+      -webkit-backdrop-filter: blur(4px);
+    }
+    .hud-btn:hover,
+    .hud-btn.active {
+      background: rgba(132, 30, 38, 0.78);
+      border-color: rgba(238, 194, 108, 0.85);
+      color: #fff2d6;
+    }
+    @media (max-width: 600px) {
+      .hud-title {
+        left: 10px;
+        bottom: 10px;
+        padding: 7px 10px;
+      }
+      .hud-title h1 {
+        font-size: 11.5px;
+      }
+      .hud-title p {
+        font-size: 9px;
+      }
+      .hud-controls {
+        right: 10px;
+        bottom: 10px;
+        gap: 4px;
+      }
+      .hud-btn {
+        font-size: 9.5px;
+        padding: 5px 8px;
+      }
+    }
+  </style>
+  
+</head>
+<body>
+  <div class="hud-title">
+    <h1>Cirque Chronos</h1>
+    <p>Drag to orbit &middot; Scroll / pinch to zoom</p>
+  </div>
+  <div class="hud-controls" id="hudControls">
+    <button class="hud-btn active" data-view="hero">Hero</button>
+    <button class="hud-btn" data-view="trapeze">Trapeze</button>
+    <button class="hud-btn" data-view="clockwork">Clockwork</button>
+    <button class="hud-btn" id="pauseBtn" data-action="pause">Pause</button>
+  </div>
+
+  <script type="module">
+    import * as THREE from 'three';
+    import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+    // -------------------------------------------------------------------------
+    // Constants & Big Top Dimensions
+    // -------------------------------------------------------------------------
+    const R_WALL = 22.0;
+    const H_EAVE = 10.6;
+    const H_PEAK = 22.4;
+    const POLE_X = 7.8;
+    const NUM_STRIPS = 24;
+    const R_RING = 6.2;
+    const R_CURB_OUT = 6.85;
+    const TRAPEZE_BEAM_Y = 13.5;
+
+    function seededRandom(seed) {
+      let s = seed >>> 0;
+      return () => {
+        s = (s * 1664525 + 1013904223) >>> 0;
+        return s / 4294967296;
+      };
+    }
+
+    function clamp(v, lo, hi) {
+      return Math.max(lo, Math.min(hi, v));
+    }
+
+    function lerp(a, b, t) {
+      return a + (b - a) * t;
+    }
+
+    function smoothstep(edge0, edge1, x) {
+      const t = clamp((x - edge0) / (edge1 - edge0), 0, 1);
+      return t * t * (3 - 2 * t);
+    }
+
+    // Smooth twin-peak circular canopy height function shared by canopy, ribs, festoons & cables
+    function getCanopyY(x, z, includeScallop = false) {
+      const ridgeX = clamp(x, -POLE_X, POLE_X);
+      const ridgeFrac = ridgeX / POLE_X;
+      const ridgeY = H_PEAK - 1.55 * (1 - ridgeFrac * ridgeFrac);
+
+      const dx = x - ridgeX;
+      const dz = z;
+      const dRaw = Math.hypot(dx, dz);
+      const d = Math.sqrt(dRaw * dRaw + 0.08) - Math.sqrt(0.08);
+
+      let t = 0;
+      if (dRaw > 1e-4) {
+        const ux = dx / dRaw;
+        const uz = dz / dRaw;
+        const b = ridgeX * ux;
+        const c = ridgeX * ridgeX - R_WALL * R_WALL;
+        const disc = Math.max(0, b * b - c);
+        const dMax = Math.max(0.05, -b + Math.sqrt(disc));
+        t = clamp(d / dMax, 0, 1);
+      }
+
+      let y = H_EAVE + (ridgeY - H_EAVE) * Math.pow(1 - t, 1.44);
+
+      if (includeScallop) {
+        const theta = Math.atan2(x, z);
+        const wave = Math.abs(Math.sin(theta * NUM_STRIPS * 0.5));
+        y -= wave * 0.16 * Math.sin(t * Math.PI);
+      }
+      return y;
+    }
+
+    // -------------------------------------------------------------------------
+    // Renderer, Scene, Camera, Controls
+    // -------------------------------------------------------------------------
+    const renderer = new THREE.WebGLRenderer({
+      antialias: true,
+      powerPreference: 'high-performance',
+    });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.18;
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+    document.body.appendChild(renderer.domElement);
+
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x130b0d);
+    scene.fog = new THREE.FogExp2(0x180e12, 0.021);
+
+    const camera = new THREE.PerspectiveCamera(58, window.innerWidth / window.innerHeight, 0.2, 120);
+    const controls = new OrbitControls(camera, renderer.domElement);
+    controls.enableDamping = true;
+    controls.dampingFactor = 0.06;
+    controls.enablePan = false;
+    controls.minDistance = 3.8;
+    controls.maxDistance = 17.8;
+    controls.minPolarAngle = 0.18;
+    controls.maxPolarAngle = Math.PI * 0.57;
+
+    const CAMERA_VIEWS = {
+      hero: {
+        pos: new THREE.Vector3(4.9, 3.1, 15.6),
+        target: new THREE.Vector3(-0.15, 6.75, -0.8),
+        fov: 58,
+      },
+      trapeze: {
+        pos: new THREE.Vector3(1.8, 7.2, 8.6),
+        target: new THREE.Vector3(-0.25, 9.25, 0.0),
+        fov: 52,
+      },
+      clockwork: {
+        pos: new THREE.Vector3(1.6, 4.4, 8.2),
+        target: new THREE.Vector3(7.4, 4.7, 0.2),
+        fov: 48,
+      },
+    };
+
+    let currentBaseFov = CAMERA_VIEWS.hero.fov;
+    function computeResponsiveFov(baseFov) {
+      const aspect = window.innerWidth / Math.max(1, window.innerHeight);
+      if (aspect >= 1.15) return baseFov;
+      const t = clamp((1.15 - aspect) / 0.65, 0, 1);
+      return lerp(baseFov, Math.min(82, baseFov + 22), t);
+    }
+
+    camera.position.copy(CAMERA_VIEWS.hero.pos);
+    controls.target.copy(CAMERA_VIEWS.hero.target);
+    camera.fov = computeResponsiveFov(currentBaseFov);
+    camera.updateProjectionMatrix();
+    controls.update();
+
+    // Procedural PMREM environment so brass, copper & iron catch warm amber + cool teal glints
+    function buildProceduralEnvMap() {
+      const envScene = new THREE.Scene();
+      envScene.background = new THREE.Color(0x160d10);
+
+      const panelGeo = new THREE.PlaneGeometry(18, 10);
+      const warmMat = new THREE.MeshBasicMaterial({ color: 0xffc06a, side: THREE.DoubleSide });
+      const tealMat = new THREE.MeshBasicMaterial({ color: 0x3ec8be, side: THREE.DoubleSide });
+      const crimsonMat = new THREE.MeshBasicMaterial({ color: 0x6e1820, side: THREE.DoubleSide });
+
+      const p1 = new THREE.Mesh(panelGeo, warmMat);
+      p1.position.set(12, 10, 12);
+      p1.lookAt(0, 0, 0);
+      envScene.add(p1);
+
+      const p2 = new THREE.Mesh(panelGeo, tealMat);
+      p2.position.set(-14, 14, -8);
+      p2.lookAt(0, 0, 0);
+      envScene.add(p2);
+
+      const p3 = new THREE.Mesh(new THREE.PlaneGeometry(24, 12), crimsonMat);
+      p3.position.set(0, 2, -16);
+      p3.lookAt(0, 0, 0);
+      envScene.add(p3);
+
+      const topRing = new THREE.Mesh(
+        new THREE.SphereGeometry(3.2, 12, 8),
+        new THREE.MeshBasicMaterial({ color: 0xffe4ad })
+      );
+      topRing.position.set(0, 18, 0);
+      envScene.add(topRing);
+
+      const pmrem = new THREE.PMREMGenerator(renderer);
+      const rt = pmrem.fromScene(envScene, 0.045);
+      scene.environment = rt.texture;
+      pmrem.dispose();
+      panelGeo.dispose();
+      warmMat.dispose();
+      tealMat.dispose();
+      crimsonMat.dispose();
+      topRing.geometry.dispose();
+      topRing.material.dispose();
+    }
+    buildProceduralEnvMap();
+
+    // -------------------------------------------------------------------------
+    // Procedural Canvas Textures
+    // -------------------------------------------------------------------------
+    function finalizeTexture(canvas, isColor = true, repeatX = 1, repeatY = 1) {
+      const tex = new THREE.CanvasTexture(canvas);
+      tex.wrapS = THREE.RepeatWrapping;
+      tex.wrapT = THREE.RepeatWrapping;
+      tex.repeat.set(repeatX, repeatY);
+      tex.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+      if (isColor) tex.colorSpace = THREE.SRGBColorSpace;
+      return tex;
+    }
+
+    function createCanopyTexture() {
+      const w = 2048;
+      const h = 1024;
+      const c = document.createElement('canvas');
+      c.width = w;
+      c.height = h;
+      const ctx = c.getContext('2d');
+      const rand = seededRandom(101);
+      const sw = w / NUM_STRIPS;
+
+      for (let i = 0; i < NUM_STRIPS; i++) {
+        const isRed = i % 2 === 0;
+        const x = i * sw;
+        const grad = ctx.createLinearGradient(0, 0, 0, h);
+        if (isRed) {
+          grad.addColorStop(0.0, '#471016');
+          grad.addColorStop(0.2, '#7d1b24');
+          grad.addColorStop(0.65, '#8a1e26');
+          grad.addColorStop(1.0, '#4b0f15');
+        } else {
+          grad.addColorStop(0.0, '#9d8968');
+          grad.addColorStop(0.2, '#d5c29c');
+          grad.addColorStop(0.68, '#ccb58a');
+          grad.addColorStop(1.0, '#8d7a5a');
+        }
+        ctx.fillStyle = grad;
+        ctx.fillRect(x, 0, sw + 1, h);
+
+        // Subtle gold pinstripe border along every canvas seam
+        ctx.fillStyle = 'rgba(206, 160, 74, 0.55)';
+        ctx.fillRect(x, 0, 2.5, h);
+        ctx.fillRect(x + sw - 2.5, 0, 2.5, h);
+
+        // Stitched canvas panel shading
+        const seamGrad = ctx.createLinearGradient(x, 0, x + sw, 0);
+        seamGrad.addColorStop(0.0, 'rgba(0,0,0,0.34)');
+        seamGrad.addColorStop(0.12, 'rgba(0,0,0,0.0)');
+        seamGrad.addColorStop(0.5, 'rgba(255,240,210,0.07)');
+        seamGrad.addColorStop(0.88, 'rgba(0,0,0,0.0)');
+        seamGrad.addColorStop(1.0, 'rgba(0,0,0,0.34)');
+        ctx.fillStyle = seamGrad;
+        ctx.fillRect(x, 0, sw, h);
+      }
+
+      // Horizontal stitched canvas panel rings
+      for (let y = 140; y < h; y += 170) {
+        ctx.fillStyle = 'rgba(18, 8, 10, 0.24)';
+        ctx.fillRect(0, y, w, 3);
+        ctx.fillStyle = 'rgba(218, 180, 106, 0.14)';
+        ctx.fillRect(0, y + 3, w, 2);
+      }
+
+      // Fine canvas weave noise
+      ctx.fillStyle = 'rgba(255,240,210,0.035)';
+      for (let i = 0; i < 6500; i++) {
+        const px = rand() * w;
+        const py = rand() * h;
+        ctx.fillRect(px, py, 2 + rand() * 8, 1);
+      }
+      ctx.fillStyle = 'rgba(15,6,8,0.055)';
+      for (let i = 0; i < 4500; i++) {
+        ctx.fillRect(rand() * w, rand() * h, 1, 3 + rand() * 14);
+      }
+
+      const tex = finalizeTexture(c, true, 1, 1);
+      tex.wrapT = THREE.ClampToEdgeWrapping;
+      return tex;
+    }
+
+    function createWallTexture() {
+      const w = 2048;
+      const h = 512;
+      const c = document.createElement('canvas');
+      c.width = w;
+      c.height = h;
+      const ctx = c.getContext('2d');
+      const sw = w / NUM_STRIPS;
+
+      for (let i = 0; i < NUM_STRIPS; i++) {
+        const isRed = i % 2 === 0;
+        const x = i * sw;
+        const grad = ctx.createLinearGradient(0, 0, 0, h);
+        if (isRed) {
+          grad.addColorStop(0.0, '#4d1118');
+          grad.addColorStop(0.25, '#721922');
+          grad.addColorStop(0.75, '#4c1016');
+          grad.addColorStop(1.0, '#22090d');
+        } else {
+          grad.addColorStop(0.0, '#968262');
+          grad.addColorStop(0.25, '#beaa84');
+          grad.addColorStop(0.72, '#8d7a5c');
+          grad.addColorStop(1.0, '#3e3326');
+        }
+        ctx.fillStyle = grad;
+        ctx.fillRect(x, 0, sw + 1, h);
+
+        // Edge seam shading
+        ctx.fillStyle = 'rgba(0,0,0,0.34)';
+        ctx.fillRect(x, 0, 4, h);
+        ctx.fillStyle = 'rgba(198,152,70,0.45)';
+        ctx.fillRect(x + 4, 0, 2, h);
+      }
+
+      // Dark Victorian Wainscot Band at bottom
+      ctx.fillStyle = 'rgba(20, 10, 12, 0.72)';
+      ctx.fillRect(0, h * 0.72, w, h * 0.28);
+      ctx.fillStyle = '#c59445';
+      ctx.fillRect(0, h * 0.72, w, 5);
+      ctx.fillRect(0, h * 0.745, w, 2);
+
+      // Decorative diamond filigree motif along upper band
+      ctx.strokeStyle = 'rgba(220, 178, 96, 0.5)';
+      ctx.lineWidth = 2;
+      for (let i = 0; i < NUM_STRIPS; i++) {
+        const cx = (i + 0.5) * sw;
+        const cy = h * 0.84;
+        ctx.beginPath();
+        ctx.moveTo(cx, cy - 18);
+        ctx.lineTo(cx + 18, cy);
+        ctx.lineTo(cx, cy + 18);
+        ctx.lineTo(cx - 18, cy);
+        ctx.closePath();
+        ctx.stroke();
+      }
+
+      const tex = finalizeTexture(c, true, 1, 1);
+      tex.wrapT = THREE.ClampToEdgeWrapping;
+      return tex;
+    }
+
+    function createSawdustTexture() {
+      const size = 1024;
+      const c = document.createElement('canvas');
+      c.width = size;
+      c.height = size;
+      const ctx = c.getContext('2d');
+      const rand = seededRandom(202);
+      const cx = size / 2;
+      const cy = size / 2;
+
+      const rad = ctx.createRadialGradient(cx, cy, size * 0.04, cx, cy, size * 0.52);
+      rad.addColorStop(0.0, '#c89b5a');
+      rad.addColorStop(0.45, '#b68646');
+      rad.addColorStop(0.82, '#8b6132');
+      rad.addColorStop(1.0, '#5a3b1f');
+      ctx.fillStyle = rad;
+      ctx.fillRect(0, 0, size, size);
+
+      // Raked circular sawdust grooves
+      for (let r = 20; r < size * 0.5; r += 5) {
+        ctx.beginPath();
+        ctx.arc(cx, cy, r, 0, Math.PI * 2);
+        ctx.strokeStyle = r % 10 === 0 ? 'rgba(235, 198, 128, 0.14)' : 'rgba(65, 38, 16, 0.14)';
+        ctx.lineWidth = 2.0;
+        ctx.stroke();
+      }
+
+      // Scattered organic wood shavings & sawdust flakes
+      const palette = ['#dfbe7f', '#c99b56', '#a47438', '#785026', '#edd097'];
+      for (let i = 0; i < 16000; i++) {
+        ctx.fillStyle = palette[(rand() * palette.length) | 0];
+        ctx.globalAlpha = 0.25 + rand() * 0.55;
+        const a = rand() * Math.PI * 2;
+        const dist = Math.sqrt(rand()) * size * 0.5;
+        const px = cx + Math.cos(a) * dist;
+        const py = cy + Math.sin(a) * dist;
+        const rw = 1.5 + rand() * 3.5;
+        const rh = 1.0 + rand() * 2.2;
+        ctx.fillRect(px, py, rw, rh);
+      }
+      ctx.globalAlpha = 1;
+
+      // Subtle darker center scuff ring
+      ctx.beginPath();
+      ctx.arc(cx, cy, size * 0.22, 0, Math.PI * 2);
+      ctx.strokeStyle = 'rgba(72, 42, 18, 0.16)';
+      ctx.lineWidth = 26;
+      ctx.stroke();
+
+      return finalizeTexture(c, true, 1, 1);
+    }
+
+    function createWoodTexture() {
+      const size = 512;
+      const c = document.createElement('canvas');
+      c.width = size;
+      c.height = size;
+      const ctx = c.getContext('2d');
+      const rand = seededRandom(303);
+
+      ctx.fillStyle = '#3f281a';
+      ctx.fillRect(0, 0, size, size);
+
+      const planks = 8;
+      const ph = size / planks;
+      for (let p = 0; p < planks; p++) {
+        const y0 = p * ph;
+        const tone = (rand() - 0.5) * 20;
+        ctx.fillStyle = `rgb(${68 + tone}, ${42 + tone * 0.7}, ${25 + tone * 0.45})`;
+        ctx.fillRect(0, y0, size, ph - 2);
+
+        for (let g = 0; g < 48; g++) {
+          ctx.strokeStyle = rand() > 0.5 ? 'rgba(20, 10, 6, 0.24)' : 'rgba(130, 86, 48, 0.14)';
+          ctx.lineWidth = 0.8 + rand() * 1.8;
+          ctx.beginPath();
+          const gy = y0 + rand() * ph;
+          ctx.moveTo(0, gy);
+          ctx.bezierCurveTo(size * 0.33, gy + (rand() - 0.5) * 8, size * 0.66, gy + (rand() - 0.5) * 8, size, gy);
+          ctx.stroke();
+        }
+        ctx.fillStyle = 'rgba(12, 6, 4, 0.7)';
+        ctx.fillRect(0, y0 + ph - 2, size, 2);
+      }
+      return finalizeTexture(c, true, 2, 2);
+    }
+
+    function createBrassPlateTexture() {
+      const size = 512;
+      const c = document.createElement('canvas');
+      c.width = size;
+      c.height = size;
+      const ctx = c.getContext('2d');
+      const rand = seededRandom(404);
+
+      const grad = ctx.createLinearGradient(0, 0, size, size);
+      grad.addColorStop(0.0, '#c09346');
+      grad.addColorStop(0.5, '#d5a858');
+      grad.addColorStop(1.0, '#99702f');
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, size, size);
+
+      // Brushed grain
+      for (let i = 0; i < 600; i++) {
+        ctx.fillStyle = rand() > 0.5 ? 'rgba(255,235,175,0.06)' : 'rgba(55,34,12,0.08)';
+        ctx.fillRect(0, rand() * size, size, 1 + rand() * 2);
+      }
+
+      // Panel seams & rivets
+      const step = size / 2;
+      for (let px = 0; px < size; px += step) {
+        for (let py = 0; py < size; py += step) {
+          ctx.strokeStyle = 'rgba(42, 24, 8, 0.6)';
+          ctx.lineWidth = 4;
+          ctx.strokeRect(px + 2, py + 2, step - 4, step - 4);
+          ctx.strokeStyle = 'rgba(255, 224, 150, 0.25)';
+          ctx.lineWidth = 1.5;
+          ctx.strokeRect(px + 6, py + 6, step - 12, step - 12);
+
+          // Rivets
+          const margin = 16;
+          for (let r = 0; r < 6; r++) {
+            const t = r / 5;
+            const pts = [
+              [lerp(px + margin, px + step - margin, t), py + margin],
+              [lerp(px + margin, px + step - margin, t), py + step - margin],
+              [px + margin, lerp(py + margin, py + step - margin, t)],
+              [px + step - margin, lerp(py + margin, py + step - margin, t)],
+            ];
+            for (const [rx, ry] of pts) {
+              ctx.beginPath();
+              ctx.arc(rx + 1, ry + 1, 5.2, 0, Math.PI * 2);
+              ctx.fillStyle = 'rgba(35, 20, 6, 0.55)';
+              ctx.fill();
+              ctx.beginPath();
+              ctx.arc(rx, ry, 4.6, 0, Math.PI * 2);
+              ctx.fillStyle = '#e7be70';
+              ctx.fill();
+            }
+          }
+        }
+      }
+
+      // Subtle verdigris patina accents
+      for (let i = 0; i < 45; i++) {
+        ctx.fillStyle = 'rgba(54, 118, 102, 0.06)';
+        ctx.beginPath();
+        ctx.arc(rand() * size, rand() * size, 12 + rand() * 34, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      return finalizeTexture(c, true, 1, 3);
+    }
+
+    function createVelvetTexture() {
+      const size = 512;
+      const c = document.createElement('canvas');
+      c.width = size;
+      c.height = size;
+      const ctx = c.getContext('2d');
+
+      for (let x = 0; x < size; x++) {
+        const fold = 0.5 + 0.5 * Math.sin((x / size) * Math.PI * 2 * 6);
+        const r = Math.round(lerp(56, 138, fold));
+        const g = Math.round(lerp(8, 22, fold));
+        const b = Math.round(lerp(14, 30, fold));
+        ctx.fillStyle = `rgb(${r},${g},${b})`;
+        ctx.fillRect(x, 0, 1, size);
+      }
+
+      // Gold brocade lower border
+      ctx.fillStyle = '#c89742';
+      ctx.fillRect(0, size - 36, size, 10);
+      ctx.fillRect(0, size - 18, size, 5);
+
+      return finalizeTexture(c, true, 1, 1);
+    }
+
+    function createSafetyNetTexture() {
+      const size = 512;
+      const c = document.createElement('canvas');
+      c.width = size;
+      c.height = size;
+      const ctx = c.getContext('2d');
+      ctx.clearRect(0, 0, size, size);
+
+      const cells = 8;
+      const step = size / cells;
+      ctx.lineWidth = 7;
+      ctx.lineCap = 'round';
+
+      // Diamond braided rope mesh
+      for (let i = -cells; i <= cells * 2; i++) {
+        ctx.strokeStyle = '#d8c298';
+        ctx.beginPath();
+        ctx.moveTo(i * step, 0);
+        ctx.lineTo(i * step + size, size);
+        ctx.stroke();
+
+        ctx.beginPath();
+        ctx.moveTo(i * step, size);
+        ctx.lineTo(i * step + size, 0);
+        ctx.stroke();
+      }
+
+      // Darker knots at crossings
+      ctx.fillStyle = '#9c835c';
+      for (let x = 0; x <= cells; x++) {
+        for (let y = 0; y <= cells; y++) {
+          ctx.beginPath();
+          ctx.arc(x * step, y * step, 5.5, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.beginPath();
+          ctx.arc(x * step + step * 0.5, y * step + step * 0.5, 5.5, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+
+      return finalizeTexture(c, true, 5, 2.5);
+    }
+
+    function createGaugeTexture() {
+      const size = 256;
+      const c = document.createElement('canvas');
+      c.width = size;
+      c.height = size;
+      const ctx = c.getContext('2d');
+      const cx = size / 2;
+      const cy = size / 2;
+
+      const bg = ctx.createRadialGradient(cx, cy, 10, cx, cy, 120);
+      bg.addColorStop(0, '#f4e6c2');
+      bg.addColorStop(0.85, '#d9c291');
+      bg.addColorStop(1, '#7a5828');
+      ctx.fillStyle = bg;
+      ctx.beginPath();
+      ctx.arc(cx, cy, 124, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Danger arc
+      ctx.strokeStyle = '#b02820';
+      ctx.lineWidth = 10;
+      ctx.beginPath();
+      ctx.arc(cx, cy, 94, -0.5, 0.72);
+      ctx.stroke();
+
+      // Ticks
+      for (let i = 0; i <= 12; i++) {
+        const a = lerp(-Math.PI * 1.25, Math.PI * 0.25, i / 12);
+        ctx.strokeStyle = '#24150c';
+        ctx.lineWidth = i % 3 === 0 ? 5 : 2.5;
+        ctx.beginPath();
+        ctx.moveTo(cx + Math.cos(a) * 80, cy + Math.sin(a) * 80);
+        ctx.lineTo(cx + Math.cos(a) * 102, cy + Math.sin(a) * 102);
+        ctx.stroke();
+      }
+
+      ctx.fillStyle = '#2c190c';
+      ctx.font = 'bold 20px Georgia, serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('BAR', cx, cy + 56);
+
+      // Needle
+      ctx.strokeStyle = '#8b1914';
+      ctx.lineWidth = 6;
+      ctx.beginPath();
+      ctx.moveTo(cx, cy);
+      ctx.lineTo(cx + 58, cy - 52);
+      ctx.stroke();
+
+      ctx.fillStyle = '#3b2410';
+      ctx.beginPath();
+      ctx.arc(cx, cy, 10, 0, Math.PI * 2);
+      ctx.fill();
+
+      return finalizeTexture(c, true, 1, 1);
+    }
+
+    function createBannerTexture() {
+      const w = 1024;
+      const h = 256;
+      const c = document.createElement('canvas');
+      c.width = w;
+      c.height = h;
+      const ctx = c.getContext('2d');
+
+      const grad = ctx.createLinearGradient(0, 0, w, h);
+      grad.addColorStop(0, '#4f1016');
+      grad.addColorStop(0.5, '#7c1a24');
+      grad.addColorStop(1, '#480e14');
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, w, h);
+
+      ctx.strokeStyle = '#dfb15c';
+      ctx.lineWidth = 10;
+      ctx.strokeRect(16, 16, w - 32, h - 32);
+      ctx.lineWidth = 3;
+      ctx.strokeRect(30, 30, w - 60, h - 60);
+
+      // Decorative corner stars
+      ctx.fillStyle = '#f0cc7f';
+      const stars = [[74, 128], [w - 74, 128]];
+      for (const [sx, sy] of stars) {
+        ctx.beginPath();
+        for (let k = 0; k < 10; k++) {
+          const r = k % 2 === 0 ? 22 : 9;
+          const a = (k / 10) * Math.PI * 2 - Math.PI / 2;
+          const px = sx + Math.cos(a) * r;
+          const py = sy + Math.sin(a) * r;
+          if (k === 0) ctx.moveTo(px, py);
+          else ctx.lineTo(px, py);
+        }
+        ctx.closePath();
+        ctx.fill();
+      }
+
+      ctx.fillStyle = '#f6dca0';
+      ctx.shadowColor = 'rgba(0,0,0,0.65)';
+      ctx.shadowBlur = 10;
+      ctx.font = 'bold 82px Georgia, "Times New Roman", serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('CIRQUE CHRONOS', w / 2, h / 2 - 4);
+      ctx.shadowBlur = 0;
+
+      ctx.fillStyle = 'rgba(232, 194, 118, 0.85)';
+      ctx.font = 'italic 24px Georgia, serif';
+      ctx.fillText('Grand Victorian Automaton Circus', w / 2, h / 2 + 64);
+
+      return finalizeTexture(c, true, 1, 1);
+    }
+
+    function createSteamTexture() {
+      const size = 256;
+      const c = document.createElement('canvas');
+      c.width = size;
+      c.height = size;
+      const ctx = c.getContext('2d');
+      const rand = seededRandom(505);
+
+      ctx.clearRect(0, 0, size, size);
+      for (let i = 0; i < 14; i++) {
+        const ox = size * 0.5 + (rand() - 0.5) * 62;
+        const oy = size * 0.5 + (rand() - 0.5) * 62;
+        const r = 48 + rand() * 52;
+        const g = ctx.createRadialGradient(ox, oy, 2, ox, oy, r);
+        g.addColorStop(0, 'rgba(255, 240, 215, 0.22)');
+        g.addColorStop(0.55, 'rgba(235, 218, 195, 0.08)');
+        g.addColorStop(1, 'rgba(220, 200, 180, 0.0)');
+        ctx.fillStyle = g;
+        ctx.beginPath();
+        ctx.arc(ox, oy, r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      return finalizeTexture(c, true, 1, 1);
+    }
+
+    function createGlowSpriteTexture() {
+      const size = 128;
+      const c = document.createElement('canvas');
+      c.width = size;
+      c.height = size;
+      const ctx = c.getContext('2d');
+      const g = ctx.createRadialGradient(size / 2, size / 2, 0, size / 2, size / 2, size / 2);
+      g.addColorStop(0, 'rgba(255, 242, 205, 1.0)');
+      g.addColorStop(0.25, 'rgba(255, 198, 102, 0.65)');
+      g.addColorStop(0.6, 'rgba(255, 148, 48, 0.16)');
+      g.addColorStop(1, 'rgba(255, 120, 30, 0.0)');
+      ctx.fillStyle = g;
+      ctx.fillRect(0, 0, size, size);
+      return finalizeTexture(c, true, 1, 1);
+    }
+
+    // -------------------------------------------------------------------------
+    // Shared Materials
+    // -------------------------------------------------------------------------
+    const texCanopy = createCanopyTexture();
+    const texWall = createWallTexture();
+    const texSawdust = createSawdustTexture();
+    const texWood = createWoodTexture();
+    const texBrass = createBrassPlateTexture();
+    const texVelvet = createVelvetTexture();
+    const texNet = createSafetyNetTexture();
+    const texGauge = createGaugeTexture();
+    const texBanner = createBannerTexture();
+    const texSteam = createSteamTexture();
+    const texGlow = createGlowSpriteTexture();
+
+    const matBrass = new THREE.MeshStandardMaterial({
+      color: 0xcfa050,
+      map: texBrass,
+      roughness: 0.34,
+      metalness: 0.86,
+      bumpMap: texBrass,
+      bumpScale: 0.045,
+    });
+
+    const matPolishedBrass = new THREE.MeshStandardMaterial({
+      color: 0xe3b864,
+      roughness: 0.24,
+      metalness: 0.92,
+    });
+
+    const matCopper = new THREE.MeshStandardMaterial({
+      color: 0xb8623c,
+      roughness: 0.32,
+      metalness: 0.88,
+    });
+
+    const matDarkIron = new THREE.MeshStandardMaterial({
+      color: 0x2c282a,
+      roughness: 0.56,
+      metalness: 0.78,
+    });
+
+    const matWood = new THREE.MeshStandardMaterial({
+      color: 0x6c442c,
+      map: texWood,
+      roughness: 0.72,
+      metalness: 0.06,
+    });
+
+    const matCrimsonVelvet = new THREE.MeshStandardMaterial({
+      color: 0x9b1f29,
+      map: texVelvet,
+      roughness: 0.84,
+      metalness: 0.08,
+      side: THREE.DoubleSide,
+    });
+
+    const matRope = new THREE.MeshStandardMaterial({
+      color: 0xb89968,
+      roughness: 0.92,
+      metalness: 0.04,
+    });
+
+    const matAmberGlass = new THREE.MeshStandardMaterial({
+      color: 0xffb347,
+      emissive: 0xff8c1a,
+      emissiveIntensity: 2.2,
+      roughness: 0.18,
+      metalness: 0.1,
+    });
+
+    const matTealGlass = new THREE.MeshStandardMaterial({
+      color: 0x6ae6dc,
+      emissive: 0x28b8ae,
+      emissiveIntensity: 1.9,
+      roughness: 0.15,
+      metalness: 0.15,
+    });
+
+    const matBulbOn = new THREE.MeshBasicMaterial({
+      color: 0xffe09c,
+    });
+
+    // -------------------------------------------------------------------------
+    // Geometry Helper: Extruded Clockwork Gear with Spokes
+    // -------------------------------------------------------------------------
+    function createGearGeometry(numTeeth, pitchRadius, toothDepth, thickness, boreRadius, numSpokes = 5) {
+      const shape = new THREE.Shape();
+      const rOut = pitchRadius + toothDepth * 0.45;
+      const rRoot = Math.max(boreRadius + 0.08, pitchRadius - toothDepth * 0.55);
+      const step = (Math.PI * 2) / numTeeth;
+
+      for (let i = 0; i < numTeeth; i++) {
+        const a0 = i * step;
+        const a1 = a0 + step * 0.18;
+        const a2 = a0 + step * 0.30;
+        const a3 = a0 + step * 0.54;
+        const a4 = a0 + step * 0.66;
+        if (i === 0) shape.moveTo(Math.cos(a0) * rRoot, Math.sin(a0) * rRoot);
+        else shape.lineTo(Math.cos(a0) * rRoot, Math.sin(a0) * rRoot);
+        shape.lineTo(Math.cos(a1) * rRoot, Math.sin(a1) * rRoot);
+        shape.lineTo(Math.cos(a2) * rOut, Math.sin(a2) * rOut);
+        shape.lineTo(Math.cos(a3) * rOut, Math.sin(a3) * rOut);
+        shape.lineTo(Math.cos(a4) * rRoot, Math.sin(a4) * rRoot);
+      }
+      shape.closePath();
+
+      // Center axle bore
+      if (boreRadius > 0.01) {
+        const bore = new THREE.Path();
+        bore.absarc(0, 0, boreRadius, 0, Math.PI * 2, true);
+        shape.holes.push(bore);
+      }
+
+      // Cut out spoke windows if large enough
+      const rimInner = rRoot - toothDepth * 0.9;
+      const hubOuter = boreRadius + Math.max(0.08, pitchRadius * 0.14);
+      if (numSpokes > 0 && rimInner - hubOuter > 0.16) {
+        const arcSpan = (Math.PI * 2) / numSpokes;
+        const pad = 0.14;
+        for (let s = 0; s < numSpokes; s++) {
+          const sa0 = s * arcSpan + pad;
+          const sa1 = (s + 1) * arcSpan - pad;
+          if (sa1 <= sa0) continue;
+          const hole = new THREE.Path();
+          hole.absarc(0, 0, hubOuter, sa0, sa1, false);
+          hole.absarc(0, 0, rimInner, sa1, sa0, true);
+          hole.closePath();
+          shape.holes.push(hole);
+        }
+      }
+
+      const geo = new THREE.ExtrudeGeometry(shape, {
+        depth: thickness,
+        bevelEnabled: true,
+        bevelThickness: Math.min(0.02, thickness * 0.14),
+        bevelSize: Math.min(0.018, toothDepth * 0.12),
+        bevelSegments: 2,
+        curveSegments: 12,
+      });
+      geo.center();
+      return geo;
+    }
+
+    // -------------------------------------------------------------------------
+    // 1. Tent Canopy Dome, Outer Walls, Radial Ribs & Festoons
+    // -------------------------------------------------------------------------
+    function buildTentInterior() {
+      const group = new THREE.Group();
+
+      // Parametric circular big-top canopy mesh
+      const nAng = 128;
+      const nRad = 34;
+      const positions = [];
+      const uvs = [];
+      const indices = [];
+
+      for (let ir = 0; ir <= nRad; ir++) {
+        const v = ir / nRad;
+        const r = v * R_WALL;
+        for (let ia = 0; ia <= nAng; ia++) {
+          const u = ia / nAng;
+          const theta = u * Math.PI * 2;
+          const x = r * Math.sin(theta);
+          const z = r * Math.cos(theta);
+          const y = getCanopyY(x, z, true);
+          positions.push(x, y, z);
+          uvs.push(u, 1 - v);
+        }
+      }
+
+      const stride = nAng + 1;
+      for (let ir = 0; ir < nRad; ir++) {
+        for (let ia = 0; ia < nAng; ia++) {
+          const a = ir * stride + ia;
+          const b = a + 1;
+          const c = a + stride;
+          const d = c + 1;
+          // Inward-facing winding
+          indices.push(a, c, b);
+          indices.push(b, c, d);
+        }
+      }
+
+      const canopyGeo = new THREE.BufferGeometry();
+      canopyGeo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+      canopyGeo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+      canopyGeo.setIndex(indices);
+      canopyGeo.computeVertexNormals();
+
+      const canopyMat = new THREE.MeshStandardMaterial({
+        map: texCanopy,
+        roughness: 0.88,
+        metalness: 0.04,
+        side: THREE.DoubleSide,
+      });
+      const canopyMesh = new THREE.Mesh(canopyGeo, canopyMat);
+      canopyMesh.receiveShadow = true;
+      group.add(canopyMesh);
+
+      // Outer vertical canvas wall matching the 24 stripes seamlessly
+      const wallGeo = new THREE.CylinderGeometry(R_WALL, R_WALL, H_EAVE + 0.2, 96, 1, true);
+      const wallMat = new THREE.MeshStandardMaterial({
+        map: texWall,
+        roughness: 0.9,
+        metalness: 0.04,
+        side: THREE.BackSide,
+      });
+      const wallMesh = new THREE.Mesh(wallGeo, wallMat);
+      wallMesh.position.y = H_EAVE * 0.5;
+      wallMesh.receiveShadow = true;
+      group.add(wallMesh);
+
+      // Decorative scalloped crimson & brass eave valance around top of wall
+      const valanceGroup = new THREE.Group();
+      const valanceCount = NUM_STRIPS * 2;
+      const valMat = new THREE.MeshStandardMaterial({
+        color: 0x7b1822,
+        roughness: 0.82,
+        metalness: 0.08,
+        side: THREE.DoubleSide,
+      });
+      const segW = 2 * (R_WALL - 0.16) * Math.sin(Math.PI / valanceCount);
+      const scallopShapeGeo = new THREE.CircleGeometry(segW * 0.54, 14, Math.PI, Math.PI);
+      for (let i = 0; i < valanceCount; i++) {
+        const a = ((i + 0.5) / valanceCount) * Math.PI * 2;
+        const sMesh = new THREE.Mesh(scallopShapeGeo, i % 2 === 0 ? valMat : matBrass);
+        sMesh.scale.set(1.0, i % 2 === 0 ? 0.88 : 0.52, 1.0);
+        sMesh.position.set(
+          Math.sin(a) * (R_WALL - 0.15),
+          H_EAVE - 0.05,
+          Math.cos(a) * (R_WALL - 0.15)
+        );
+        sMesh.lookAt(0, sMesh.position.y, 0);
+        valanceGroup.add(sMesh);
+      }
+      group.add(valanceGroup);
+
+      // 24 Heavy Radial Brass-and-Iron Support Ribs + Perimeter Stanchion Columns
+      const stGeo = new THREE.CylinderGeometry(0.18, 0.24, H_EAVE, 10);
+      const stBaseGeo = new THREE.CylinderGeometry(0.36, 0.44, 0.5, 8);
+      const stCapGeo = new THREE.CylinderGeometry(0.32, 0.22, 0.42, 10);
+
+      for (let i = 0; i < NUM_STRIPS; i++) {
+        const theta = (i / NUM_STRIPS) * Math.PI * 2;
+        const sx = Math.sin(theta) * (R_WALL - 0.25);
+        const sz = Math.cos(theta) * (R_WALL - 0.25);
+
+        // Perimeter stanchion
+        const pole = new THREE.Mesh(stGeo, matDarkIron);
+        pole.position.set(sx, H_EAVE * 0.5, sz);
+        group.add(pole);
+
+        const base = new THREE.Mesh(stBaseGeo, matBrass);
+        base.position.set(sx, 0.25, sz);
+        group.add(base);
+
+        const cap = new THREE.Mesh(stCapGeo, matBrass);
+        cap.position.set(sx, H_EAVE - 0.2, sz);
+        group.add(cap);
+
+        // Curved radial support rib hugging canopy underside
+        const ribPts = [];
+        const steps = 16;
+        for (let s = 0; s <= steps; s++) {
+          const frac = lerp(0.08, 1.0, s / steps);
+          const rx = Math.sin(theta) * (R_WALL - 0.18) * frac;
+          const rz = Math.cos(theta) * (R_WALL - 0.18) * frac;
+          const ry = getCanopyY(rx, rz, false) - 0.16;
+          ribPts.push(new THREE.Vector3(rx, ry, rz));
+        }
+        const curve = new THREE.CatmullRomCurve3(ribPts);
+        const ribRadius = i % 2 === 0 ? 0.12 : 0.085;
+        const ribGeo = new THREE.TubeGeometry(curve, 22, ribRadius, 7, false);
+        const ribMesh = new THREE.Mesh(ribGeo, i % 2 === 0 ? matDarkIron : matBrass);
+        group.add(ribMesh);
+      }
+
+      // Two concentric horizontal compression purlin rings under the canopy
+      [0.44, 0.74].forEach((frac, idx) => {
+        const ringPts = [];
+        const segs = 72;
+        for (let i = 0; i < segs; i++) {
+          const a = (i / segs) * Math.PI * 2;
+          const rx = Math.sin(a) * R_WALL * frac;
+          const rz = Math.cos(a) * R_WALL * frac;
+          const ry = getCanopyY(rx, rz, false) - 0.22;
+          ringPts.push(new THREE.Vector3(rx, ry, rz));
+        }
+        const curve = new THREE.CatmullRomCurve3(ringPts, true);
+        const purlin = new THREE.Mesh(
+          new THREE.TubeGeometry(curve, 72, idx === 0 ? 0.13 : 0.11, 8, true),
+          idx === 0 ? matBrass : matDarkIron
+        );
+        group.add(purlin);
+      });
+
+      // Ornate Peak Cupola Skylights capping both king-poles
+      [-POLE_X, POLE_X].forEach((px) => {
+        const cupola = new THREE.Group();
+        cupola.position.set(px, H_PEAK - 0.55, 0);
+
+        const collar = new THREE.Mesh(new THREE.TorusGeometry(1.45, 0.16, 10, 28), matBrass);
+        collar.rotation.x = Math.PI / 2;
+        cupola.add(collar);
+
+        // Soft glowing teal skylight disc peeking above the brass wheel spokes
+        const sky = new THREE.Mesh(
+          new THREE.CircleGeometry(1.42, 24),
+          new THREE.MeshBasicMaterial({ color: 0x3b8c92, side: THREE.DoubleSide })
+        );
+        sky.rotation.x = Math.PI / 2;
+        sky.position.y = 0.22;
+        cupola.add(sky);
+
+        // Radial skylight mullions
+        for (let k = 0; k < 12; k++) {
+          const spoke = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.1, 2.9), matDarkIron);
+          spoke.rotation.y = (k / 12) * Math.PI;
+          spoke.position.y = 0.08;
+          cupola.add(spoke);
+        }
+        group.add(cupola);
+      });
+
+      // Overhead ridge truss connecting the two king-pole peaks
+      const ridgePts = [];
+      for (let i = 0; i <= 20; i++) {
+        const rx = lerp(-POLE_X, POLE_X, i / 20);
+        ridgePts.push(new THREE.Vector3(rx, getCanopyY(rx, 0, false) - 0.26, 0));
+      }
+      const ridgeBeam = new THREE.Mesh(
+        new THREE.TubeGeometry(new THREE.CatmullRomCurve3(ridgePts), 24, 0.2, 10, false),
+        matBrass
+      );
+      group.add(ridgeBeam);
+
+      // Vintage Warm String-Bulb Festoons (InstancedMesh for crisp performance)
+      const bulbPositions = [];
+      const wireMat = new THREE.MeshBasicMaterial({ color: 0x1a1210 });
+
+      function addFestoon(p0, p1, sag, count) {
+        const pts = [];
+        for (let i = 0; i <= 16; i++) {
+          const t = i / 16;
+          const p = new THREE.Vector3().lerpVectors(p0, p1, t);
+          p.y -= Math.sin(t * Math.PI) * sag;
+          pts.push(p);
+        }
+        const curve = new THREE.CatmullRomCurve3(pts);
+        const wire = new THREE.Mesh(new THREE.TubeGeometry(curve, 18, 0.025, 5, false), wireMat);
+        group.add(wire);
+
+        for (let i = 1; i < count; i++) {
+          const bp = curve.getPoint(i / count);
+          bulbPositions.push(bp);
+        }
+      }
+
+      // 12 radial festoons swooping from the upper ring to the eave
+      for (let i = 0; i < 12; i++) {
+        const a = ((i + 0.5) / 12) * Math.PI * 2;
+        const pIn = new THREE.Vector3(
+          Math.sin(a) * 6.8,
+          getCanopyY(Math.sin(a) * 6.8, Math.cos(a) * 6.8, false) - 0.55,
+          Math.cos(a) * 6.8
+        );
+        const pOut = new THREE.Vector3(
+          Math.sin(a) * (R_WALL - 0.8),
+          H_EAVE - 0.45,
+          Math.cos(a) * (R_WALL - 0.8)
+        );
+        addFestoon(pIn, pOut, 1.35, 11);
+      }
+
+      // Eave perimeter swag festoons between stanchions
+      for (let i = 0; i < NUM_STRIPS; i++) {
+        const a0 = (i / NUM_STRIPS) * Math.PI * 2;
+        const a1 = ((i + 1) / NUM_STRIPS) * Math.PI * 2;
+        const p0 = new THREE.Vector3(Math.sin(a0) * (R_WALL - 0.45), H_EAVE - 0.65, Math.cos(a0) * (R_WALL - 0.45));
+        const p1 = new THREE.Vector3(Math.sin(a1) * (R_WALL - 0.45), H_EAVE - 0.65, Math.cos(a1) * (R_WALL - 0.45));
+        addFestoon(p0, p1, 0.72, 6);
+      }
+
+      // Central ridge festoon looping gracefully between king-pole upper collars
+      addFestoon(
+        new THREE.Vector3(-POLE_X + 0.6, 17.5, 0.4),
+        new THREE.Vector3(POLE_X - 0.6, 17.5, 0.4),
+        1.65,
+        14
+      );
+
+      // Instanced glowing bulbs + sockets
+      const bulbGeo = new THREE.SphereGeometry(0.115, 8, 8);
+      const sockGeo = new THREE.CylinderGeometry(0.055, 0.065, 0.09, 6);
+      const bulbInst = new THREE.InstancedMesh(bulbGeo, matBulbOn, bulbPositions.length);
+      const sockInst = new THREE.InstancedMesh(sockGeo, matPolishedBrass, bulbPositions.length);
+      const dummy = new THREE.Object3D();
+
+      bulbPositions.forEach((bp, idx) => {
+        dummy.position.set(bp.x, bp.y - 0.09, bp.z);
+        dummy.rotation.set(0, 0, 0);
+        dummy.scale.setScalar(1);
+        dummy.updateMatrix();
+        bulbInst.setMatrixAt(idx, dummy.matrix);
+
+        dummy.position.set(bp.x, bp.y, bp.z);
+        dummy.updateMatrix();
+        sockInst.setMatrixAt(idx, dummy.matrix);
+      });
+      group.add(bulbInst);
+      group.add(sockInst);
+
+      // Soft warm halo sprites on a curated subset of hero festoon bulbs for atmospheric bloom
+      const haloMat = new THREE.SpriteMaterial({
+        map: texGlow,
+        color: 0xffc168,
+        transparent: true,
+        opacity: 0.42,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      });
+      for (let i = 0; i < bulbPositions.length; i += 4) {
+        const sp = new THREE.Sprite(haloMat);
+        sp.position.copy(bulbPositions[i]);
+        sp.position.y -= 0.09;
+        sp.scale.setScalar(0.95);
+        group.add(sp);
+      }
+
+      scene.add(group);
+    }
+
+    // -------------------------------------------------------------------------
+    // 2. Floor, Sawdust Center Ring, Ornate Red-and-Brass Curb & Props
+    // -------------------------------------------------------------------------
+    function buildArenaFloorAndRing() {
+      const group = new THREE.Group();
+
+      // Dark outer promenade floor
+      const outerGeo = new THREE.CircleGeometry(R_WALL + 0.5, 96);
+      const outerMat = new THREE.MeshStandardMaterial({
+        color: 0x2a1b14,
+        map: texWood,
+        roughness: 0.85,
+        metalness: 0.06,
+      });
+      const outerFloor = new THREE.Mesh(outerGeo, outerMat);
+      outerFloor.rotation.x = -Math.PI / 2;
+      outerFloor.receiveShadow = true;
+      group.add(outerFloor);
+
+      // Royal crimson carpet runner leading from back entrance to front aisle
+      const runnerGeo = new THREE.PlaneGeometry(3.4, 38.0);
+      const runnerMat = new THREE.MeshStandardMaterial({
+        color: 0x6f161f,
+        roughness: 0.9,
+        metalness: 0.02,
+      });
+      const runner = new THREE.Mesh(runnerGeo, runnerMat);
+      runner.rotation.x = -Math.PI / 2;
+      runner.position.y = 0.015;
+      runner.receiveShadow = true;
+      group.add(runner);
+
+      // Gold carpet edge strips
+      [-1.58, 1.58].forEach((ox) => {
+        const trim = new THREE.Mesh(new THREE.PlaneGeometry(0.14, 38.0), matPolishedBrass);
+        trim.rotation.x = -Math.PI / 2;
+        trim.position.set(ox, 0.018, 0);
+        group.add(trim);
+      });
+
+      // Sawdust Center Ring (subtle sculpted texture)
+      const sawdustGeo = new THREE.CircleGeometry(R_RING + 0.05, 72);
+      const sawdustMat = new THREE.MeshStandardMaterial({
+        map: texSawdust,
+        roughness: 0.96,
+        metalness: 0.02,
+      });
+      const sawdust = new THREE.Mesh(sawdustGeo, sawdustMat);
+      sawdust.rotation.x = -Math.PI / 2;
+      sawdust.position.y = 0.04;
+      sawdust.receiveShadow = true;
+      group.add(sawdust);
+
+      // Subtle central star compass inlay in brass dust painted on sawdust
+      const starRing = new THREE.Mesh(
+        new THREE.RingGeometry(1.85, 1.98, 48),
+        new THREE.MeshStandardMaterial({ color: 0xc89844, roughness: 0.72, metalness: 0.35 })
+      );
+      starRing.rotation.x = -Math.PI / 2;
+      starRing.position.y = 0.048;
+      starRing.receiveShadow = true;
+      group.add(starRing);
+
+      // Ornate Red-and-Brass Ring Curb (Lathe profile with small front/back entry gaps)
+      const curbPts = [
+        new THREE.Vector2(R_RING - 0.04, 0.0),
+        new THREE.Vector2(R_RING - 0.02, 0.42),
+        new THREE.Vector2(R_RING + 0.14, 0.50),
+        new THREE.Vector2(R_CURB_OUT - 0.12, 0.50),
+        new THREE.Vector2(R_CURB_OUT, 0.40),
+        new THREE.Vector2(R_CURB_OUT + 0.06, 0.08),
+        new THREE.Vector2(R_CURB_OUT + 0.12, 0.0),
+      ];
+
+      // Two sweeping curb arcs leaving royal aisle gaps at +Z (0) and -Z (PI)
+      const gapHalf = 0.16;
+      const curbMatRed = new THREE.MeshStandardMaterial({
+        color: 0x861822,
+        roughness: 0.62,
+        metalness: 0.14,
+      });
+      [
+        [gapHalf, Math.PI - gapHalf * 2],
+        [Math.PI + gapHalf, Math.PI - gapHalf * 2],
+      ].forEach(([startAngle, length]) => {
+        const curbGeo = new THREE.LatheGeometry(curbPts, 40, startAngle, length);
+        const curb = new THREE.Mesh(curbGeo, curbMatRed);
+        curb.castShadow = true;
+        curb.receiveShadow = true;
+        group.add(curb);
+
+        // Gleaming brass coping rail along top of curb
+        const railPts = [];
+        for (let i = 0; i <= 32; i++) {
+          const a = startAngle + (i / 32) * length;
+          railPts.push(new THREE.Vector3(Math.sin(a) * (R_RING + 0.30), 0.52, Math.cos(a) * (R_RING + 0.30)));
+        }
+        const rail = new THREE.Mesh(
+          new THREE.TubeGeometry(new THREE.CatmullRomCurve3(railPts), 36, 0.065, 8, false),
+          matPolishedBrass
+        );
+        rail.castShadow = true;
+        group.add(rail);
+
+        // Brass stanchion finials + draped crimson/gold footlights along curb
+        const numFin = 9;
+        for (let i = 0; i < numFin; i++) {
+          const a = startAngle + (i / (numFin - 1)) * length;
+          const fx = Math.sin(a) * (R_RING + 0.30);
+          const fz = Math.cos(a) * (R_RING + 0.30);
+
+          const post = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.08, 0.72, 10), matPolishedBrass);
+          post.position.set(fx, 0.36, fz);
+          post.castShadow = true;
+          group.add(post);
+
+          const orb = new THREE.Mesh(new THREE.SphereGeometry(0.095, 10, 10), i === 0 || i === numFin - 1 ? matAmberGlass : matPolishedBrass);
+          orb.position.set(fx, 0.78, fz);
+          group.add(orb);
+
+          // Low brass footlight lantern on outer edge every second finial
+          if (i % 2 === 1) {
+            const lx = Math.sin(a) * (R_RING + 0.02);
+            const lz = Math.cos(a) * (R_RING + 0.02);
+            const hood = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.14, 0.18, 8), matPolishedBrass);
+            hood.position.set(lx, 0.56, lz);
+            group.add(hood);
+            const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.06, 8, 8), matAmberGlass);
+            bulb.position.set(lx, 0.53, lz);
+            group.add(bulb);
+          }
+        }
+      });
+
+      // Decorative vintage striped circus pedestal tub resting neatly at rear-left of ring
+      const tub = new THREE.Group();
+      tub.position.set(-2.9, 0.04, -3.5);
+      const tubBody = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.62, 0.78, 0.72, 18),
+        new THREE.MeshStandardMaterial({ color: 0x7a1620, roughness: 0.6, metalness: 0.15 })
+      );
+      tubBody.position.y = 0.36;
+      tubBody.castShadow = true;
+      tubBody.receiveShadow = true;
+      tub.add(tubBody);
+      [0.08, 0.66].forEach((ry) => {
+        const hoop = new THREE.Mesh(new THREE.TorusGeometry(ry < 0.3 ? 0.76 : 0.63, 0.045, 8, 24), matPolishedBrass);
+        hoop.rotation.x = Math.PI / 2;
+        hoop.position.y = ry;
+        tub.add(hoop);
+      });
+      const tubTop = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.60, 0.60, 0.06, 18),
+        matPolishedBrass
+      );
+      tubTop.position.y = 0.72;
+      tub.add(tubTop);
+      group.add(tub);
+
+      // Pair of ornate velvet-rope stanchions flanking the foreground aisle
+      [-2.1, 2.1].forEach((sx) => {
+        [9.2, 12.2].forEach((sz) => {
+          const post = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.065, 1.05, 10), matPolishedBrass);
+          post.position.set(sx, 0.525, sz);
+          post.castShadow = true;
+          group.add(post);
+
+          const foot = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.22, 0.08, 12), matBrass);
+          foot.position.set(sx, 0.04, sz);
+          group.add(foot);
+
+          const top = new THREE.Mesh(new THREE.SphereGeometry(0.09, 10, 10), matPolishedBrass);
+          top.position.set(sx, 1.1, sz);
+          group.add(top);
+        });
+        const ropeCurve = new THREE.CatmullRomCurve3([
+          new THREE.Vector3(sx, 0.96, 9.2),
+          new THREE.Vector3(sx, 0.66, 10.7),
+          new THREE.Vector3(sx, 0.96, 12.2),
+        ]);
+        const rope = new THREE.Mesh(new THREE.TubeGeometry(ropeCurve, 14, 0.038, 7, false), matCrimsonVelvet);
+        group.add(rope);
+      });
+
+      scene.add(group);
+    }
+
+    // -------------------------------------------------------------------------
+    // 3. Curved Tiered Wooden Bleacher Stands & Velvet-Draped Entrance Archway
+    // -------------------------------------------------------------------------
+    function buildBleachersAndEntrance() {
+      const group = new THREE.Group();
+
+      // Curved tiered bleachers on Left and Right sides
+      // Open front viewing corridor around +Z (+-30 deg) and rear grand entrance around -Z (+-24 deg)
+      const banks = [
+        { start: 0.54, end: 2.66 },   // East / Right bank
+        { start: -2.66, end: -0.54 }, // West / Left bank
+      ];
+
+      const numTiers = 6;
+      const rStart = 10.5;
+      const tierDepth = 1.28;
+      const tierRise = 0.68;
+
+      const riserMat = new THREE.MeshStandardMaterial({
+        color: 0x3b1116,
+        roughness: 0.88,
+        metalness: 0.06,
+      });
+
+      banks.forEach((bank) => {
+        const sweep = bank.end - bank.start;
+
+        for (let t = 0; t < numTiers; t++) {
+          const rIn = rStart + t * tierDepth;
+          const rOut = rIn + tierDepth;
+          const yTop = (t + 1) * tierRise;
+
+          // Curved plank deck
+          const deckShape = [
+            new THREE.Vector2(rIn, yTop - 0.11),
+            new THREE.Vector2(rIn, yTop),
+            new THREE.Vector2(rOut, yTop),
+            new THREE.Vector2(rOut, yTop - 0.11),
+          ];
+          const deckGeo = new THREE.LatheGeometry(deckShape, 36, bank.start, sweep);
+          const deck = new THREE.Mesh(deckGeo, matWood);
+          deck.castShadow = true;
+          deck.receiveShadow = true;
+          group.add(deck);
+
+          // Crimson skirt riser
+          const riserPts = [
+            new THREE.Vector2(rIn + 0.06, t * tierRise),
+            new THREE.Vector2(rIn + 0.06, yTop - 0.11),
+          ];
+          const riserGeo = new THREE.LatheGeometry(riserPts, 36, bank.start, sweep);
+          const riser = new THREE.Mesh(riserGeo, riserMat);
+          riser.receiveShadow = true;
+          group.add(riser);
+
+          // Subtle brass step nosing lip
+          const nosingPts = [];
+          for (let s = 0; s <= 24; s++) {
+            const a = bank.start + (s / 24) * sweep;
+            nosingPts.push(new THREE.Vector3(Math.sin(a) * rIn, yTop + 0.01, Math.cos(a) * rIn));
+          }
+          const nosing = new THREE.Mesh(
+            new THREE.TubeGeometry(new THREE.CatmullRomCurve3(nosingPts), 28, 0.025, 6, false),
+            matBrass
+          );
+          group.add(nosing);
+        }
+
+        // Front & rear brass end-railings + globe lantern posts flanking each bleacher bank
+        [bank.start, bank.end].forEach((edgeAngle) => {
+          const rBot = rStart - 0.1;
+          const rTop = rStart + numTiers * tierDepth;
+          const x0 = Math.sin(edgeAngle) * rBot;
+          const z0 = Math.cos(edgeAngle) * rBot;
+          const x1 = Math.sin(edgeAngle) * rTop;
+          const z1 = Math.cos(edgeAngle) * rTop;
+
+          const railPts = [
+            new THREE.Vector3(x0, tierRise + 0.9, z0),
+            new THREE.Vector3(x1, numTiers * tierRise + 0.9, z1),
+          ];
+          const rail = new THREE.Mesh(
+            new THREE.TubeGeometry(new THREE.CatmullRomCurve3(railPts), 6, 0.055, 8, false),
+            matPolishedBrass
+          );
+          group.add(rail);
+
+          // Bottom & top lantern posts
+          [
+            [x0, tierRise, z0],
+            [x1, numTiers * tierRise, z1],
+          ].forEach(([px, py, pz]) => {
+            const post = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.085, 1.05, 8), matDarkIron);
+            post.position.set(px, py + 0.45, pz);
+            group.add(post);
+            const globe = new THREE.Mesh(new THREE.SphereGeometry(0.14, 10, 10), matAmberGlass);
+            globe.position.set(px, py + 1.08, pz);
+            group.add(globe);
+          });
+        });
+
+        // Curved brass safety backrest rail behind the top tier
+        const backR = rStart + numTiers * tierDepth - 0.08;
+        const backY = numTiers * tierRise + 0.98;
+        const backPts = [];
+        for (let s = 0; s <= 24; s++) {
+          const a = bank.start + (s / 24) * sweep;
+          backPts.push(new THREE.Vector3(Math.sin(a) * backR, backY, Math.cos(a) * backR));
+        }
+        group.add(
+          new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(backPts), 28, 0.06, 8, false), matBrass)
+        );
+      });
+
+      // Grand Velvet-Draped Performer's Entrance Archway at rear (-Z)
+      const ent = new THREE.Group();
+      ent.position.set(0, 0, -16.8);
+
+      // Ornate mahogany & brass archway frame
+      const pillarX = 3.55;
+      [-pillarX, pillarX].forEach((px) => {
+        const pil = new THREE.Mesh(new THREE.BoxGeometry(0.9, 6.4, 1.3), matWood);
+        pil.position.set(px, 3.2, 0);
+        pil.castShadow = true;
+        pil.receiveShadow = true;
+        ent.add(pil);
+
+        const trim = new THREE.Mesh(new THREE.BoxGeometry(1.06, 0.45, 1.46), matBrass);
+        trim.position.set(px, 0.22, 0);
+        ent.add(trim);
+        const cap = trim.clone();
+        cap.position.y = 6.2;
+        ent.add(cap);
+
+        // Mounted amber brass torch sconces
+        const sconce = new THREE.Mesh(new THREE.SphereGeometry(0.24, 12, 12), matAmberGlass);
+        sconce.position.set(px, 3.7, 0.85);
+        ent.add(sconce);
+        const sconceRing = new THREE.Mesh(new THREE.TorusGeometry(0.28, 0.04, 8, 16), matPolishedBrass);
+        sconceRing.position.set(px, 3.7, 0.85);
+        ent.add(sconceRing);
+      });
+
+      // Grand semicircular brass arch
+      const arch = new THREE.Mesh(new THREE.TorusGeometry(pillarX, 0.42, 12, 40, Math.PI), matBrass);
+      arch.position.set(0, 6.2, 0);
+      ent.add(arch);
+
+      const innerArch = new THREE.Mesh(new THREE.TorusGeometry(pillarX - 0.36, 0.14, 10, 40, Math.PI), matDarkIron);
+      innerArch.position.set(0, 6.2, 0.22);
+      ent.add(innerArch);
+
+      // Glowing mysterious backstage tunnel backdrop
+      const tunnelGeo = new THREE.CylinderGeometry(3.8, 3.8, 4.8, 20, 1, false, 0, Math.PI);
+      const tunnel = new THREE.Mesh(
+        new THREE.BoxGeometry(7.2, 7.6, 0.4),
+        new THREE.MeshBasicMaterial({ color: 0x3b1e16 })
+      );
+      tunnel.position.set(0, 3.8, -3.2);
+      ent.add(tunnel);
+
+      const backstageGlow = new THREE.Mesh(
+        new THREE.PlaneGeometry(5.6, 6.4),
+        new THREE.MeshBasicMaterial({ color: 0xe68c32, transparent: true, opacity: 0.42 })
+      );
+      backstageGlow.position.set(0, 3.2, -2.9);
+      ent.add(backstageGlow);
+      tunnelGeo.dispose();
+
+      // Draped parted deep-crimson velvet entrance curtains
+      [-1, 1].forEach((side) => {
+        const curtSegW = 2.6;
+        const curtSegH = 6.8;
+        const geo = new THREE.PlaneGeometry(curtSegW, curtSegH, 16, 20);
+        const pos = geo.attributes.position;
+        for (let i = 0; i < pos.count; i++) {
+          const lx = pos.getX(i); // -w/2 to w/2
+          const ly = pos.getY(i); // -h/2 to h/2
+          const vNorm = (ly + curtSegH * 0.5) / curtSegH; // 0 bottom, 1 top
+          const gather = Math.sin(vNorm * Math.PI * 0.92);
+          const innerEdge = side < 0 ? lx > 0 : lx < 0;
+          const pullX = side * gather * (innerEdge ? 1.55 : 0.72) * (1 - vNorm * 0.35);
+          const pleats = Math.sin((lx / curtSegW) * Math.PI * 7) * 0.24;
+          const flareZ = Math.cos(vNorm * Math.PI) * 0.16;
+          pos.setX(i, lx + pullX);
+          pos.setZ(i, pleats + flareZ);
+        }
+        geo.computeVertexNormals();
+        const curtain = new THREE.Mesh(geo, matCrimsonVelvet);
+        curtain.position.set(side * 1.95, 3.4, 0.55);
+        curtain.castShadow = true;
+        curtain.receiveShadow = true;
+        ent.add(curtain);
+
+        // Gold braided tassel tie-back
+        const tie = new THREE.Mesh(new THREE.TorusGeometry(0.45, 0.08, 8, 16), matPolishedBrass);
+        tie.position.set(side * 2.95, 2.5, 0.58);
+        tie.rotation.y = Math.PI / 2;
+        tie.rotation.x = side * 0.3;
+        ent.add(tie);
+      });
+
+      // Ornate Marquee Banner ("CIRQUE CHRONOS")
+      const bannerFrame = new THREE.Mesh(new THREE.BoxGeometry(6.9, 1.85, 0.28), matBrass);
+      bannerFrame.position.set(0, 7.35, 0.65);
+      ent.add(bannerFrame);
+
+      const bannerFace = new THREE.Mesh(
+        new THREE.PlaneGeometry(6.45, 1.52),
+        new THREE.MeshStandardMaterial({
+          map: texBanner,
+          roughness: 0.45,
+          metalness: 0.18,
+          emissive: 0x3b1808,
+          emissiveIntensity: 0.65,
+        })
+      );
+      bannerFace.position.set(0, 7.35, 0.81);
+      ent.add(bannerFace);
+
+      // Marquee border bulbs
+      for (let i = 0; i < 16; i++) {
+        const bx = lerp(-3.25, 3.25, i / 15);
+        [6.52, 8.18].forEach((by) => {
+          const mb = new THREE.Mesh(new THREE.SphereGeometry(0.06, 6, 6), matBulbOn);
+          mb.position.set(bx, by, 0.82);
+          ent.add(mb);
+        });
+      }
+
+      // Flanking slow-turning decorative clockwork gear crest above the banner
+      const crestGearGeo = createGearGeometry(18, 0.72, 0.14, 0.16, 0.18, 6);
+      const crestGear = new THREE.Mesh(crestGearGeo, matPolishedBrass);
+      crestGear.position.set(0, 8.95, 0.68);
+      ent.add(crestGear);
+
+      group.add(ent);
+      scene.add(group);
+      return crestGear;
+    }
+
+    // -------------------------------------------------------------------------
+    // 4. Two Towering Riveted Brass King-Poles, Clockwork Winches & Steam Pipes
+    // -------------------------------------------------------------------------
+    const animatedGears = [];
+    const pressureValves = [];
+    const steamEmitters = [];
+
+    function buildKingPolesAndMachinery() {
+      const group = new THREE.Group();
+
+      [-1, 1].forEach((side) => {
+        const px = side * POLE_X;
+        const poleGroup = new THREE.Group();
+        poleGroup.position.set(px, 0, 0);
+
+        // Stepped heavy octagonal iron & brass pedestal base
+        const base1 = new THREE.Mesh(new THREE.CylinderGeometry(1.08, 1.26, 0.48, 8), matDarkIron);
+        base1.position.y = 0.24;
+        base1.castShadow = true;
+        base1.receiveShadow = true;
+        poleGroup.add(base1);
+
+        const base2 = new THREE.Mesh(new THREE.CylinderGeometry(0.78, 0.98, 0.92, 8), matBrass);
+        base2.position.y = 0.94;
+        base2.castShadow = true;
+        poleGroup.add(base2);
+
+        // Main towering riveted brass column reaching up into the peak cupola
+        const col = new THREE.Mesh(new THREE.CylinderGeometry(0.36, 0.56, H_PEAK - 0.6, 16), matBrass);
+        col.position.y = H_PEAK * 0.5;
+        col.castShadow = true;
+        col.receiveShadow = true;
+        poleGroup.add(col);
+
+        // Cast-iron clamp bands & riveted collars every 3.2m
+        for (let hy = 2.0; hy < H_PEAK - 1.5; hy += 3.2) {
+          const t = hy / H_PEAK;
+          const r = lerp(0.56, 0.36, t);
+          const collar = new THREE.Mesh(new THREE.CylinderGeometry(r + 0.08, r + 0.08, 0.34, 16), matDarkIron);
+          collar.position.y = hy;
+          poleGroup.add(collar);
+
+          const brassLip = new THREE.Mesh(new THREE.TorusGeometry(r + 0.09, 0.035, 8, 20), matPolishedBrass);
+          brassLip.rotation.x = Math.PI / 2;
+          brassLip.position.y = hy + 0.16;
+          poleGroup.add(brassLip);
+        }
+
+        // Clockwork Winch Gear Train mounted facing forward (+Z) & slightly inward
+        const winchGroup = new THREE.Group();
+        winchGroup.position.set(-side * 0.45, 4.3, 0.68);
+        winchGroup.rotation.y = -side * 0.28;
+
+        // Cast-iron winch housing frame plate
+        const plate = new THREE.Mesh(new THREE.BoxGeometry(2.65, 3.1, 0.24), matDarkIron);
+        plate.position.set(0, 0.2, -0.18);
+        plate.castShadow = true;
+        winchGroup.add(plate);
+
+        // Meshed involute gears using exact module math so teeth actually interlock!
+        const m = 0.095; // gear module
+        const z1 = 22;
+        const z2 = 14;
+        const z3 = 18;
+        const r1 = (m * z1) / 2; // 1.045
+        const r2 = (m * z2) / 2; // 0.665
+        const r3 = (m * z3) / 2; // 0.855
+
+        const g1 = new THREE.Mesh(createGearGeometry(z1, r1, m * 1.15, 0.22, 0.16, 6), matBrass);
+        g1.position.set(0, -0.15, 0.12);
+        g1.castShadow = true;
+        winchGroup.add(g1);
+
+        // Place Gear 2 at exact distance r1 + r2 along upper-right angle
+        const ang12 = 0.68;
+        const g2 = new THREE.Mesh(createGearGeometry(z2, r2, m * 1.15, 0.20, 0.12, 5), matCopper);
+        g2.position.set(Math.cos(ang12) * (r1 + r2), -0.15 + Math.sin(ang12) * (r1 + r2), 0.12);
+        g2.castShadow = true;
+        winchGroup.add(g2);
+
+        // Place Gear 3 meshing with Gear 1 on upper-left
+        const ang13 = Math.PI - 0.56;
+        const g3 = new THREE.Mesh(createGearGeometry(z3, r3, m * 1.15, 0.18, 0.13, 5), matDarkIron);
+        g3.position.set(Math.cos(ang13) * (r1 + r3), -0.15 + Math.sin(ang13) * (r1 + r3), 0.28);
+        g3.castShadow = true;
+        winchGroup.add(g3);
+
+        // Brass axle hub caps
+        [g1, g2, g3].forEach((g) => {
+          const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.14, 0.38, 10), matPolishedBrass);
+          cap.rotation.x = Math.PI / 2;
+          cap.position.copy(g.position);
+          winchGroup.add(cap);
+        });
+
+        animatedGears.push(
+          { mesh: g1, speed: side * 0.42, phase: 0 },
+          { mesh: g2, speed: -side * 0.42 * (z1 / z2), phase: Math.PI / z2 },
+          { mesh: g3, speed: -side * 0.42 * (z1 / z3), phase: Math.PI / z3 }
+        );
+
+        // Steel hoist cable drum next to gears
+        const drum = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.32, 1.35, 16), matDarkIron);
+        drum.rotation.z = Math.PI / 2;
+        drum.position.set(0, -1.42, 0.12);
+        winchGroup.add(drum);
+
+        // Glowing analog brass pressure gauge dial
+        const gaugeRim = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.32, 0.12, 20), matPolishedBrass);
+        gaugeRim.rotation.x = Math.PI / 2;
+        gaugeRim.position.set(side * 0.85, -1.18, 0.08);
+        winchGroup.add(gaugeRim);
+        const gaugeFace = new THREE.Mesh(
+          new THREE.CircleGeometry(0.27, 20),
+          new THREE.MeshBasicMaterial({ map: texGauge })
+        );
+        gaugeFace.position.set(side * 0.85, -1.18, 0.15);
+        winchGroup.add(gaugeFace);
+
+        poleGroup.add(winchGroup);
+
+        // Copper Steam Pipes running up the king-pole & branching to glowing amber pressure valves
+        const pipePts1 = [
+          new THREE.Vector3(side * 0.72, 0.0, 0.2),
+          new THREE.Vector3(side * 0.72, 2.2, 0.35),
+          new THREE.Vector3(side * 0.92, 3.6, 0.2),
+          new THREE.Vector3(side * 0.65, 6.2, -0.35),
+          new THREE.Vector3(side * 0.52, 10.6, -0.45),
+          new THREE.Vector3(side * 0.48, 13.0, -0.95),
+        ];
+        const pipe1 = new THREE.Mesh(
+          new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pipePts1), 32, 0.115, 10, false),
+          matCopper
+        );
+        pipe1.castShadow = true;
+        poleGroup.add(pipe1);
+
+        const pipePts2 = [
+          new THREE.Vector3(-side * 0.68, 0.0, -0.35),
+          new THREE.Vector3(-side * 0.76, 4.8, -0.35),
+          new THREE.Vector3(-side * 0.62, 8.8, -0.55),
+          new THREE.Vector3(-side * 0.54, 12.6, -1.85),
+        ];
+        const pipe2 = new THREE.Mesh(
+          new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pipePts2), 28, 0.095, 10, false),
+          matCopper
+        );
+        poleGroup.add(pipe2);
+
+        // Brass pipe flanges & Glowing Amber Pressure Valves
+        [
+          new THREE.Vector3(side * 0.85, 2.95, 0.32),
+          new THREE.Vector3(side * 0.68, 6.4, -0.32),
+          new THREE.Vector3(-side * 0.72, 5.2, -0.32),
+        ].forEach((vp) => {
+          const chamber = new THREE.Group();
+          chamber.position.copy(vp);
+
+          const body = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.22, 0.46, 12), matBrass);
+          chamber.add(body);
+
+          const glassMat = matAmberGlass.clone();
+          const glass = new THREE.Mesh(new THREE.CylinderGeometry(0.17, 0.17, 0.32, 12), glassMat);
+          chamber.add(glass);
+          pressureValves.push(glassMat);
+
+          // Red/brass handwheel valve on side
+          const wheel = new THREE.Mesh(new THREE.TorusGeometry(0.18, 0.03, 6, 14), matCopper);
+          wheel.position.set(side * 0.28, 0, 0.08);
+          wheel.rotation.y = Math.PI / 2;
+          chamber.add(wheel);
+
+          // Small relief nozzle + steam emitter
+          const nozzle = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.06, 0.24, 8), matBrass);
+          nozzle.position.set(side * 0.14, 0.32, 0);
+          chamber.add(nozzle);
+
+          poleGroup.add(chamber);
+
+          steamEmitters.push(new THREE.Vector3(px + vp.x + side * 0.14, vp.y + 0.46, vp.z));
+        });
+
+        // Vertical steel ladder climbing up rear side of king-pole to platform
+        const ladX = -side * 0.12;
+        const ladZ = -0.68;
+        [-0.24, 0.24].forEach((rx) => {
+          const rail = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.032, 9.2, 6), matDarkIron);
+          rail.position.set(ladX + rx, 4.6, ladZ);
+          poleGroup.add(rail);
+        });
+        for (let ry = 0.5; ry < 9.1; ry += 0.48) {
+          const rung = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.02, 0.48, 6), matBrass);
+          rung.rotation.z = Math.PI / 2;
+          rung.position.set(ladX, ry, ladZ);
+          poleGroup.add(rung);
+        }
+
+        // Tension cable from king-pole winch up to overhead truss pulley
+        const winchCablePts = [
+          new THREE.Vector3(-side * 0.42, 3.0, 0.78),
+          new THREE.Vector3(-side * 0.28, TRAPEZE_BEAM_Y - 0.15, 0.18),
+        ];
+        poleGroup.add(
+          new THREE.Mesh(
+            new THREE.TubeGeometry(new THREE.CatmullRomCurve3(winchCablePts), 4, 0.024, 5, false),
+            matDarkIron
+          )
+        );
+
+        group.add(poleGroup);
+      });
+
+      scene.add(group);
+    }
+
+    // -------------------------------------------------------------------------
+    // 5. Overhead Brass Catwalks, Lighting Ring, Platforms & Safety Net
+    // -------------------------------------------------------------------------
+    const overheadSpotTargets = [];
+    const overheadSpotCones = [];
+
+    function buildOverheadRiggingAndNet() {
+      const group = new THREE.Group();
+
+      // Primary straight riveted-brass trapeze beam spanning king-poles at z=0, y=13.5
+      const mainBeam = new THREE.Mesh(new THREE.BoxGeometry(POLE_X * 2, 0.34, 0.32), matDarkIron);
+      mainBeam.position.set(0, TRAPEZE_BEAM_Y, 0);
+      group.add(mainBeam);
+      [-0.19, 0.19].forEach((oy) => {
+        const flange = new THREE.Mesh(new THREE.BoxGeometry(POLE_X * 2, 0.06, 0.44), matBrass);
+        flange.position.set(0, TRAPEZE_BEAM_Y + oy, 0);
+        group.add(flange);
+      });
+
+      // Rear Overhead Brass Catwalk Bridge spanning between king-poles at z = -2.55, y = 12.6
+      const cwY = 12.6;
+      const cwZ = -2.55;
+      const cwDeck = new THREE.Mesh(new THREE.BoxGeometry(POLE_X * 2 + 0.4, 0.16, 1.38), matDarkIron);
+      cwDeck.position.set(0, cwY, cwZ);
+      group.add(cwDeck);
+
+      // Brass catwalk handrails & lattice balusters
+      [-0.66, 0.66].forEach((oz) => {
+        const topRail = new THREE.Mesh(new THREE.BoxGeometry(POLE_X * 2 + 0.4, 0.08, 0.08), matPolishedBrass);
+        topRail.position.set(0, cwY + 1.02, cwZ + oz);
+        group.add(topRail);
+
+        const midRail = new THREE.Mesh(new THREE.BoxGeometry(POLE_X * 2 + 0.4, 0.05, 0.05), matBrass);
+        midRail.position.set(0, cwY + 0.52, cwZ + oz);
+        group.add(midRail);
+
+        for (let bx = -POLE_X; bx <= POLE_X; bx += 1.56) {
+          const post = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 1.04, 6), matBrass);
+          post.position.set(bx, cwY + 0.52, cwZ + oz);
+          group.add(post);
+        }
+      });
+
+      // Struts tying catwalk to both king-poles
+      [-1, 1].forEach((side) => {
+        const strutCurve = new THREE.CatmullRomCurve3([
+          new THREE.Vector3(side * POLE_X, cwY, 0),
+          new THREE.Vector3(side * POLE_X, cwY, cwZ),
+        ]);
+        group.add(new THREE.Mesh(new THREE.TubeGeometry(strutCurve, 4, 0.12, 8, false), matBrass));
+
+        const diag = new THREE.CatmullRomCurve3([
+          new THREE.Vector3(side * POLE_X, cwY - 2.1, 0),
+          new THREE.Vector3(side * POLE_X, cwY, cwZ),
+        ]);
+        group.add(new THREE.Mesh(new THREE.TubeGeometry(diag, 4, 0.075, 6, false), matDarkIron));
+      });
+
+      // Circular Brass Overhead Lighting Truss Ring at y = 13.7, r = 6.9
+      const ringR = 6.9;
+      const ringY = 13.7;
+      const ringMain = new THREE.Mesh(new THREE.TorusGeometry(ringR, 0.14, 10, 64), matBrass);
+      ringMain.rotation.x = Math.PI / 2;
+      ringMain.position.y = ringY;
+      group.add(ringMain);
+
+      const ringSub = new THREE.Mesh(new THREE.TorusGeometry(ringR, 0.09, 8, 64), matDarkIron);
+      ringSub.rotation.x = Math.PI / 2;
+      ringSub.position.y = ringY + 0.45;
+      group.add(ringSub);
+
+      // Vertical truss struts + suspension cables up to the tent canopy
+      for (let i = 0; i < 12; i++) {
+        const a = (i / 12) * Math.PI * 2;
+        const rx = Math.sin(a) * ringR;
+        const rz = Math.cos(a) * ringR;
+        const strut = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.032, 0.46, 6), matBrass);
+        strut.position.set(rx, ringY + 0.22, rz);
+        group.add(strut);
+
+        if (i % 2 === 0) {
+          const topY = getCanopyY(rx, rz, false) - 0.15;
+          const cable = new THREE.CatmullRomCurve3([
+            new THREE.Vector3(rx, ringY + 0.45, rz),
+            new THREE.Vector3(rx, topY, rz),
+          ]);
+          group.add(new THREE.Mesh(new THREE.TubeGeometry(cable, 4, 0.025, 5, false), matDarkIron));
+        }
+      }
+
+      // Two Suspended Trapeze Launch/Catcher Platforms cantilevered off the king-poles
+      [-1, 1].forEach((side) => {
+        const platX = side * 6.05;
+        const platY = 8.95;
+        const plat = new THREE.Group();
+        plat.position.set(platX, platY, 0);
+
+        const deck = new THREE.Mesh(new THREE.BoxGeometry(2.35, 0.22, 2.55), matWood);
+        deck.castShadow = true;
+        deck.receiveShadow = true;
+        plat.add(deck);
+
+        const rim = new THREE.Mesh(new THREE.BoxGeometry(2.48, 0.12, 2.68), matBrass);
+        rim.position.y = 0.06;
+        plat.add(rim);
+
+        // Front & back protective rails (open on inner side facing the void!)
+        [-1.18, 1.18].forEach((rz) => {
+          const topR = new THREE.Mesh(new THREE.BoxGeometry(2.36, 0.07, 0.07), matPolishedBrass);
+          topR.position.set(0, 1.0, rz);
+          plat.add(topR);
+          [-1.08, 0, 1.08].forEach((rx) => {
+            const p = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.032, 1.0, 6), matBrass);
+            p.position.set(rx, 0.5, rz);
+            plat.add(p);
+          });
+        });
+
+        // Hanging amber lantern on inner corner
+        const lant = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.09, 0.26, 8), matAmberGlass);
+        lant.position.set(-side * 1.12, 1.24, 1.16);
+        plat.add(lant);
+        const cap = new THREE.Mesh(new THREE.ConeGeometry(0.16, 0.14, 8), matPolishedBrass);
+        cap.position.set(-side * 1.12, 1.42, 1.16);
+        plat.add(cap);
+
+        // Diagonal iron brace struts down to the king-pole
+        [-0.9, 0.9].forEach((bz) => {
+          const brace = new THREE.CatmullRomCurve3([
+            new THREE.Vector3(side * 1.72, -1.9, bz),
+            new THREE.Vector3(-side * 0.65, -0.1, bz),
+          ]);
+          plat.add(new THREE.Mesh(new THREE.TubeGeometry(brace, 4, 0.065, 6, false), matDarkIron));
+
+          // Taut diagonal suspension cable up to the overhead trapeze beam
+          const susp = new THREE.CatmullRomCurve3([
+            new THREE.Vector3(-side * 1.05, 0.08, bz),
+            new THREE.Vector3(side * 1.75, TRAPEZE_BEAM_Y - platY, bz * 0.12),
+          ]);
+          plat.add(new THREE.Mesh(new THREE.TubeGeometry(susp, 4, 0.025, 5, false), matDarkIron));
+        });
+
+        group.add(plat);
+      });
+
+      // Woven Safety Net stretched below the trapeze flight path (y ≈ 5.0m with natural sag)
+      const netW = 11.4;
+      const netD = 4.9;
+      const netBaseY = 5.15;
+      const netGeo = new THREE.PlaneGeometry(netW, netD, 24, 12);
+      netGeo.rotateX(-Math.PI / 2);
+      const nPos = netGeo.attributes.position;
+      for (let i = 0; i < nPos.count; i++) {
+        const nx = nPos.getX(i) / (netW * 0.5); // -1..1
+        const nz = nPos.getZ(i) / (netD * 0.5); // -1..1
+        const sag = (1 - nx * nx * 0.65) * (1 - nz * nz * 0.55) * 0.52;
+        nPos.setY(i, netBaseY - sag);
+      }
+      netGeo.computeVertexNormals();
+
+      const netMat = new THREE.MeshStandardMaterial({
+        map: texNet,
+        alphaTest: 0.32,
+        transparent: true,
+        roughness: 0.9,
+        metalness: 0.02,
+        side: THREE.DoubleSide,
+      });
+      const netMesh = new THREE.Mesh(netGeo, netMat);
+      netMesh.castShadow = true;
+      netMesh.receiveShadow = true;
+      group.add(netMesh);
+
+      // Thick braided perimeter border ropes of the safety net
+      const corners = [
+        new THREE.Vector3(-netW * 0.5, netBaseY - 0.06, -netD * 0.5),
+        new THREE.Vector3(netW * 0.5, netBaseY - 0.06, -netD * 0.5),
+        new THREE.Vector3(netW * 0.5, netBaseY - 0.06, netD * 0.5),
+        new THREE.Vector3(-netW * 0.5, netBaseY - 0.06, netD * 0.5),
+      ];
+      const borderEdges = [
+        [corners[0], corners[1], 0.24],
+        [corners[1], corners[2], 0.16],
+        [corners[2], corners[3], 0.24],
+        [corners[3], corners[0], 0.16],
+      ];
+      borderEdges.forEach(([a, b, sag]) => {
+        const mid = new THREE.Vector3().lerpVectors(a, b, 0.5);
+        mid.y -= sag;
+        group.add(
+          new THREE.Mesh(
+            new THREE.TubeGeometry(new THREE.CatmullRomCurve3([a, mid, b]), 16, 0.048, 7, false),
+            matRope
+          )
+        );
+      });
+
+      // Corner taut tension guy-wires anchored cleanly to floor bollards outside the ring curb
+      corners.forEach((c) => {
+        const sx = Math.sign(c.x);
+        const sz = Math.sign(c.z);
+        const anchor = new THREE.Vector3(sx * 7.25, 0.35, sz * 4.95);
+        const guy = new THREE.CatmullRomCurve3([c, anchor]);
+        group.add(new THREE.Mesh(new THREE.TubeGeometry(guy, 4, 0.025, 5, false), matRope));
+
+        const bollard = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.11, 0.5, 8), matBrass);
+        bollard.position.set(anchor.x, 0.25, anchor.z);
+        group.add(bollard);
+      });
+
+      // 6 Articulated Brass Overhead Spotlights with Volumetric Light Cones
+      const coneShaderVert = `
+        varying vec2 vUv;
+        varying vec3 vNormalView;
+        varying vec3 vViewPos;
+        void main() {
+          vUv = uv;
+          vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
+          vViewPos = -mvPos.xyz;
+          vNormalView = normalize(normalMatrix * normal);
+          gl_Position = projectionMatrix * mvPos;
+        }
+      `;
+      const coneShaderFrag = `
+        uniform vec3 uColor;
+        uniform float uOpacity;
+        uniform float uTime;
+        uniform float uSeed;
+        varying vec2 vUv;
+        varying vec3 vNormalView;
+        varying vec3 vViewPos;
+        void main() {
+          float fresnel = pow(abs(dot(normalize(vNormalView), normalize(vViewPos))), 1.9);
+          float distFade = smoothstep(0.0, 0.42, vUv.y) * smoothstep(1.0, 0.94, vUv.y);
+          float swirl = 0.84 + 0.16 * sin(vUv.x * 18.85 + uTime * 0.45 + vUv.y * 5.2 + uSeed);
+          float swirl2 = 0.90 + 0.10 * cos(vUv.x * 12.56 - uTime * 0.3 + vUv.y * 8.0);
+          float alpha = fresnel * distFade * swirl * swirl2 * uOpacity;
+          vec3 col = uColor * (0.75 + 0.65 * vUv.y);
+          gl_FragColor = vec4(col, alpha);
+        }
+      `;
+
+      const spotConfigs = [
+        { pos: new THREE.Vector3(-4.2, ringY - 0.15, 5.4), target: new THREE.Vector3(-2.1, 8.6, 0), color: 0xffb34e, opacity: 0.24, rEnd: 3.1, len: 14.5, track: 'catcher' },
+        { pos: new THREE.Vector3(4.2, ringY - 0.15, 5.4), target: new THREE.Vector3(1.1, 8.8, 0), color: 0x3ed4c8, opacity: 0.21, rEnd: 3.0, len: 14.5, track: 'flyer' },
+        { pos: new THREE.Vector3(-5.8, cwY + 0.9, cwZ + 0.68), target: new THREE.Vector3(-1.4, 0.2, 0.4), color: 0xffa63a, opacity: 0.18, rEnd: 3.6, len: 16.5, track: 'sweepA' },
+        { pos: new THREE.Vector3(5.8, cwY + 0.9, cwZ + 0.68), target: new THREE.Vector3(1.4, 0.2, 0.2), color: 0x33c9bf, opacity: 0.17, rEnd: 3.5, len: 16.5, track: 'sweepB' },
+        { pos: new THREE.Vector3(0.0, ringY - 0.15, -6.8), target: new THREE.Vector3(0.0, 0.0, 0.5), color: 0xffbc66, opacity: 0.17, rEnd: 3.9, len: 17.5, track: 'ring' },
+        { pos: new THREE.Vector3(0.0, ringY - 0.15, 6.8), target: new THREE.Vector3(0.0, 3.2, -16.2), color: 0x45cec5, opacity: 0.13, rEnd: 3.8, len: 22.0, track: 'entrance' },
+      ];
+
+      spotConfigs.forEach((cfg, idx) => {
+        const pivot = new THREE.Group();
+        pivot.position.copy(cfg.pos);
+
+        // Victorian brass spotlight housing aligned along +Z (matches lookAt!)
+        const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.19, 0.72, 14), matDarkIron);
+        barrel.rotation.x = Math.PI / 2;
+        pivot.add(barrel);
+
+        const bezel = new THREE.Mesh(new THREE.TorusGeometry(0.28, 0.04, 8, 16), matPolishedBrass);
+        bezel.position.z = 0.36;
+        pivot.add(bezel);
+
+        const lens = new THREE.Mesh(
+          new THREE.CircleGeometry(0.26, 16),
+          new THREE.MeshBasicMaterial({ color: cfg.color })
+        );
+        lens.position.z = 0.36;
+        pivot.add(lens);
+
+        // Volumetric cone geometry oriented from z = +0.36 extending along +Z
+        const coneGeo = new THREE.CylinderGeometry(0.26, cfg.rEnd, cfg.len, 28, 1, true);
+        coneGeo.translate(0, -cfg.len * 0.5, 0);
+        coneGeo.rotateX(-Math.PI / 2);
+        coneGeo.translate(0, 0, 0.36);
+
+        const coneMat = new THREE.ShaderMaterial({
+          vertexShader: coneShaderVert,
+          fragmentShader: coneShaderFrag,
+          uniforms: {
+            uColor: { value: new THREE.Color(cfg.color) },
+            uOpacity: { value: cfg.opacity },
+            uTime: { value: 0 },
+            uSeed: { value: idx * 2.13 },
+          },
+          transparent: true,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+          side: THREE.DoubleSide,
+        });
+        const cone = new THREE.Mesh(coneGeo, coneMat);
+        pivot.add(cone);
+
+        pivot.lookAt(cfg.target);
+        group.add(pivot);
+
+        overheadSpotCones.push(coneMat);
+        overheadSpotTargets.push({ pivot, baseTarget: cfg.target.clone(), track: cfg.track });
+      });
+
+      scene.add(group);
+    }
+
+    // -------------------------------------------------------------------------
+    // 6. Articulated Stylized Steampunk Trapeze Acrobats (Catcher & Flyer)
+    // -------------------------------------------------------------------------
+    function createAcrobatRig(accentColorHex) {
+      const matSuit = new THREE.MeshStandardMaterial({
+        color: accentColorHex,
+        roughness: 0.62,
+        metalness: 0.14,
+      });
+      const matSkin = new THREE.MeshStandardMaterial({
+        color: 0xe3baa0,
+        roughness: 0.68,
+        metalness: 0.04,
+      });
+      const matLeather = new THREE.MeshStandardMaterial({
+        color: 0x3b2116,
+        roughness: 0.72,
+        metalness: 0.12,
+      });
+      const matHair = new THREE.MeshStandardMaterial({
+        color: 0x261714,
+        roughness: 0.85,
+      });
+
+      const root = new THREE.Group();
+
+      // Torso (hips -> waist -> chest)
+      const pelvis = new THREE.Mesh(new THREE.CapsuleGeometry(0.145, 0.12, 6, 10), matSuit);
+      pelvis.castShadow = true;
+      root.add(pelvis);
+
+      const belt = new THREE.Mesh(new THREE.CylinderGeometry(0.165, 0.155, 0.12, 12), matPolishedBrass);
+      belt.position.y = 0.12;
+      root.add(belt);
+
+      const spine = new THREE.Group();
+      spine.position.y = 0.12;
+      root.add(spine);
+
+      const chest = new THREE.Mesh(new THREE.CapsuleGeometry(0.165, 0.3, 8, 12), matSuit);
+      chest.position.y = 0.28;
+      chest.scale.set(1.06, 1.0, 0.82);
+      chest.castShadow = true;
+      spine.add(chest);
+
+      // Ornate Victorian brass epaulettes on shoulders
+      [-0.22, 0.22].forEach((sz) => {
+        const ep = new THREE.Mesh(new THREE.SphereGeometry(0.09, 10, 8), matPolishedBrass);
+        ep.position.set(0, 0.44, sz);
+        ep.scale.set(1.1, 0.7, 1.0);
+        spine.add(ep);
+      });
+
+      // Head + Brass Aviator Goggles with Glowing Teal Lenses
+      const neck = new THREE.Group();
+      neck.position.set(0, 0.56, 0);
+      spine.add(neck);
+
+      const head = new THREE.Mesh(new THREE.SphereGeometry(0.145, 14, 12), matSkin);
+      head.position.y = 0.12;
+      head.scale.set(0.96, 1.08, 0.92);
+      head.castShadow = true;
+      neck.add(head);
+
+      const cap = new THREE.Mesh(
+        new THREE.SphereGeometry(0.152, 12, 10, 0, Math.PI * 2, 0, Math.PI * 0.58),
+        matHair
+      );
+      cap.position.y = 0.14;
+      neck.add(cap);
+
+      // Goggle strap & dual brass cups facing +X in local acrobat space
+      const strap = new THREE.Mesh(new THREE.TorusGeometry(0.148, 0.018, 6, 18), matLeather);
+      strap.rotation.x = Math.PI / 2;
+      strap.position.y = 0.14;
+      neck.add(strap);
+
+      [-0.055, 0.055].forEach((gz) => {
+        const cup = new THREE.Mesh(new THREE.CylinderGeometry(0.044, 0.048, 0.055, 10), matPolishedBrass);
+        cup.rotation.z = Math.PI / 2;
+        cup.position.set(0.14, 0.14, gz);
+        neck.add(cup);
+
+        const lens = new THREE.Mesh(new THREE.CircleGeometry(0.036, 10), matTealGlass);
+        lens.rotation.y = Math.PI / 2;
+        lens.position.set(0.17, 0.14, gz);
+        neck.add(lens);
+      });
+
+      // Trailing decorative silk waist sash
+      const sash = new THREE.Mesh(
+        new THREE.BoxGeometry(0.46, 0.02, 0.12),
+        new THREE.MeshStandardMaterial({ color: 0xe6b655, roughness: 0.65, side: THREE.DoubleSide })
+      );
+      sash.position.set(-0.28, 0.1, 0);
+      root.add(sash);
+
+      function buildLimb(upperLen, lowerLen, rUpper, rLower, isArm, sideZ) {
+        const hip = new THREE.Group();
+        const upper = new THREE.Mesh(new THREE.CapsuleGeometry(rUpper, upperLen - rUpper * 2, 6, 8), isArm ? matSkin : matSuit);
+        upper.position.y = -upperLen * 0.5;
+        upper.castShadow = true;
+        hip.add(upper);
+
+        if (isArm) {
+          // Brass cuff bracer
+          const sleeve = new THREE.Mesh(new THREE.CylinderGeometry(rUpper * 1.15, rUpper * 1.12, 0.12, 8), matSuit);
+          sleeve.position.y = -0.06;
+          hip.add(sleeve);
+        }
+
+        const joint = new THREE.Group();
+        joint.position.y = -upperLen;
+        hip.add(joint);
+
+        const lower = new THREE.Mesh(new THREE.CapsuleGeometry(rLower, lowerLen - rLower * 2, 6, 8), isArm ? matLeather : matLeather);
+        lower.position.y = -lowerLen * 0.5;
+        lower.castShadow = true;
+        joint.add(lower);
+
+        const cuff = new THREE.Mesh(new THREE.CylinderGeometry(rLower * 1.24, rLower * 1.18, 0.07, 8), matPolishedBrass);
+        cuff.position.y = -0.08;
+        joint.add(cuff);
+
+        const tip = new THREE.Group();
+        tip.position.y = -lowerLen;
+        joint.add(tip);
+
+        if (isArm) {
+          const hand = new THREE.Mesh(new THREE.SphereGeometry(0.055, 8, 8), matSkin);
+          hand.scale.set(1.2, 0.9, 0.85);
+          tip.add(hand);
+        } else {
+          const boot = new THREE.Mesh(new THREE.CapsuleGeometry(0.055, 0.12, 6, 8), matLeather);
+          boot.rotation.z = -Math.PI * 0.42;
+          boot.position.set(0.06, -0.02, 0);
+          tip.add(boot);
+        }
+
+        hip.position.z = sideZ;
+        return { root: hip, joint, tip };
+      }
+
+      const armL = buildLimb(0.32, 0.31, 0.055, 0.044, true, -0.22);
+      const armR = buildLimb(0.32, 0.31, 0.055, 0.044, true, 0.22);
+      armL.root.position.set(0, 0.43, -0.22);
+      armR.root.position.set(0, 0.43, 0.22);
+      spine.add(armL.root, armR.root);
+
+      const legL = buildLimb(0.44, 0.43, 0.078, 0.06, false, -0.11);
+      const legR = buildLimb(0.44, 0.43, 0.078, 0.06, false, 0.11);
+      legL.root.position.set(0, -0.06, -0.11);
+      legR.root.position.set(0, -0.06, 0.11);
+      root.add(legL.root, legR.root);
+
+      return { root, spine, neck, sash, armL, armR, legL, legR };
+    }
+
+    function createTrapezeAssembly(pivotX, ropeLength, barWidth = 1.24) {
+      const pivot = new THREE.Group();
+      pivot.position.set(pivotX, TRAPEZE_BEAM_Y, 0);
+
+      // Brass ceiling clevis brackets clamped around the main beam
+      [-barWidth * 0.44, barWidth * 0.44].forEach((bz) => {
+        const bracket = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.24, 0.14), matPolishedBrass);
+        bracket.position.set(0, -0.08, bz);
+        pivot.add(bracket);
+
+        const rope = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.028, ropeLength, 8), matRope);
+        rope.position.set(0, -ropeLength * 0.5, bz);
+        rope.castShadow = true;
+        pivot.add(rope);
+      });
+
+      const barGroup = new THREE.Group();
+      barGroup.position.set(0, -ropeLength, 0);
+
+      const bar = new THREE.Mesh(new THREE.CylinderGeometry(0.042, 0.042, barWidth, 12), matWood);
+      bar.rotation.x = Math.PI / 2;
+      bar.castShadow = true;
+      barGroup.add(bar);
+
+      [-barWidth * 0.5, barWidth * 0.5].forEach((ez) => {
+        const cap = new THREE.Mesh(new THREE.SphereGeometry(0.072, 10, 10), matPolishedBrass);
+        cap.position.z = ez;
+        barGroup.add(cap);
+      });
+
+      pivot.add(barGroup);
+      scene.add(pivot);
+      return { pivot, barGroup };
+    }
+
+    // Left Trapeze: The Catcher (inverted knee hang facing +X toward the Flyer!)
+    const catcherTrap = createTrapezeAssembly(-3.15, 3.55, 1.26);
+    const catcher = createAcrobatRig(0x9a1c28);
+    // Attach catcher upside down via rotation.x = PI so local +X STILL faces +X (toward Flyer!)
+    const catcherAnchor = new THREE.Group();
+    catcherTrap.barGroup.add(catcherAnchor);
+    // Position hips ~0.44m directly below bar so knees sit right ON the bar at y = 0!
+    catcher.root.position.set(0.02, -0.44, 0);
+    catcher.root.rotation.x = Math.PI;
+    catcher.root.rotation.z = -0.10; // Slight forward-right lean toward Flyer
+    catcherAnchor.add(catcher.root);
+
+    // Thighs extend up to the bar; calves hook securely down behind the bar (-X)
+    catcher.legL.root.rotation.z = -0.06;
+    catcher.legR.root.rotation.z = -0.06;
+    catcher.legL.joint.rotation.z = -1.62;
+    catcher.legR.joint.rotation.z = -1.62;
+    // Torso arches gracefully toward Flyer (+X) — negative Z rotates local +Y toward +X
+    catcher.spine.rotation.z = -0.44;
+    catcher.neck.rotation.z = -0.32;
+    // Arms stretched boldly right-and-slightly-down toward the Flyer!
+    catcher.armL.root.rotation.z = 2.08;
+    catcher.armR.root.rotation.z = 1.98;
+    catcher.armL.joint.rotation.z = 0.14;
+    catcher.armR.joint.rotation.z = 0.14;
+
+    // Right Trapeze: The Flyer (sweeping wide pendulum facing -X toward Catcher!)
+    const flyerTrap = createTrapezeAssembly(2.65, 3.92, 1.26);
+    const flyer = createAcrobatRig(0xc62c32);
+    const flyerAnchor = new THREE.Group();
+    flyerTrap.barGroup.add(flyerAnchor);
+    // Flip facing -X via rotation.y = Math.PI so local +X faces the Catcher!
+    flyer.root.rotation.y = Math.PI;
+    // Exact root offset placing gripping left hand directly ON the trapeze bar at y = 0!
+    flyer.root.position.set(0.10, -1.169, 0);
+    flyerAnchor.add(flyer.root);
+
+    // Base Flyer aerial pose
+    flyer.spine.rotation.z = -0.22; // tilts torso sleekly forward toward Catcher (-X world)
+    flyer.neck.rotation.z = -0.18;  // looks forward toward Catcher
+    flyer.armL.root.rotation.z = Math.PI + 0.18; // grips trapeze bar overhead cleanly
+    flyer.armL.joint.rotation.z = 0.06;
+    flyer.armR.root.rotation.z = 1.22; // reaching straight out toward Catcher!
+    flyer.armR.joint.rotation.z = 0.10;
+    flyer.legL.root.rotation.z = -0.64; // trailing gracefully behind in midair
+    flyer.legR.root.rotation.z = -0.46;
+    flyer.legL.joint.rotation.z = -0.48;
+    flyer.legR.joint.rotation.z = -0.34;
+
+    // -------------------------------------------------------------------------
+    // 7. Animated Rising Steam Puffs & Floating Atmospheric Dust Motes
+    // -------------------------------------------------------------------------
+    const steamPuffs = [];
+    function buildSteamSystem() {
+      const rand = seededRandom(707);
+      const countPerEmitter = 12;
+      steamEmitters.forEach((origin) => {
+        for (let i = 0; i < countPerEmitter; i++) {
+          const mat = new THREE.SpriteMaterial({
+            map: texSteam,
+            color: 0xf4dfbf,
+            transparent: true,
+            opacity: 0.0,
+            depthWrite: false,
+          });
+          const sp = new THREE.Sprite(mat);
+          scene.add(sp);
+          steamPuffs.push({
+            sprite: sp,
+            origin,
+            age: rand() * 3.8,
+            life: 2.8 + rand() * 1.4,
+            driftX: (Math.sign(origin.x) * (0.22 + rand() * 0.35)),
+            driftZ: (rand() - 0.5) * 0.45,
+            rise: 0.85 + rand() * 0.45,
+            spin: (rand() - 0.5) * 0.6,
+          });
+        }
+      });
+    }
+
+    let dustPoints;
+    function buildDustMotes() {
+      const rand = seededRandom(808);
+      const count = 520;
+      const pos = new Float32Array(count * 3);
+      const col = new Float32Array(count * 3);
+      const warm = new THREE.Color(0xffcf7e);
+      const teal = new THREE.Color(0x6de4dc);
+
+      for (let i = 0; i < count; i++) {
+        const a = rand() * Math.PI * 2;
+        const r = Math.sqrt(rand()) * 16.5;
+        pos[i * 3] = Math.sin(a) * r;
+        pos[i * 3 + 1] = 0.7 + rand() * 14.5;
+        pos[i * 3 + 2] = Math.cos(a) * r;
+
+        const c = rand() > 0.36 ? warm : teal;
+        col[i * 3] = c.r;
+        col[i * 3 + 1] = c.g;
+        col[i * 3 + 2] = c.b;
+      }
+
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+      geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
+      const mat = new THREE.PointsMaterial({
+        size: 0.14,
+        map: texGlow,
+        vertexColors: true,
+        transparent: true,
+        opacity: 0.55,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      });
+      dustPoints = new THREE.Points(geo, mat);
+      scene.add(dustPoints);
+    }
+
+    // -------------------------------------------------------------------------
+    // 8. Dramatic Circus Lighting
+    // -------------------------------------------------------------------------
+    function buildLighting() {
+      // Moody warm canopy / deep burgundy shadow bounce
+      const hemi = new THREE.HemisphereLight(0x885c42, 0x261519, 1.05);
+      scene.add(hemi);
+
+      // Primary warm golden hero spotlight casting soft shadows over acrobats + ring
+      const keySpot = new THREE.SpotLight(0xffcb82, 420, 42, Math.PI * 0.30, 0.52, 1.65);
+      keySpot.position.set(5.5, 13.8, 7.6);
+      keySpot.target.position.set(-0.4, 2.5, -0.5);
+      keySpot.castShadow = true;
+      keySpot.shadow.mapSize.set(2048, 2048);
+      keySpot.shadow.camera.near = 2.5;
+      keySpot.shadow.camera.far = 36;
+      keySpot.shadow.bias = -0.0004;
+      keySpot.shadow.normalBias = 0.03;
+      scene.add(keySpot, keySpot.target);
+
+      // Teal rim spotlight opposing the warm key for Victorian amber-vs-teal depth
+      const tealSpot = new THREE.SpotLight(0x4be0d6, 260, 40, Math.PI * 0.32, 0.58, 1.7);
+      tealSpot.position.set(-6.5, 13.4, -4.5);
+      tealSpot.target.position.set(0.5, 4.5, 0.0);
+      scene.add(tealSpot, tealSpot.target);
+
+      // Cool evening skylight glow near both peak cupolas
+      [-POLE_X, POLE_X].forEach((px) => {
+        const cupolaLight = new THREE.PointLight(0x45c4be, 45, 20, 1.8);
+        cupolaLight.position.set(px, H_PEAK - 2.2, 0);
+        scene.add(cupolaLight);
+      });
+
+      // Warm amber bounce rising off the sawdust center ring
+      const ringBounce = new THREE.PointLight(0xffad4c, 36, 18, 1.9);
+      ringBounce.position.set(0, 1.6, 0.4);
+      scene.add(ringBounce);
+
+      // Backstage warm amber glow radiating through the velvet entrance
+      const entLight = new THREE.PointLight(0xff9b38, 65, 22, 1.8);
+      entLight.position.set(0, 3.6, -15.8);
+      scene.add(entLight);
+
+      // Subtle warm glow beside each king-pole clockwork station so gears gleam cleanly
+      [-1, 1].forEach((side) => {
+        const gearLight = new THREE.PointLight(0xffb85a, 34, 13, 1.9);
+        gearLight.position.set(side * (POLE_X - 1.4), 4.6, 2.8);
+        scene.add(gearLight);
+      });
+    }
+
+    // -------------------------------------------------------------------------
+    // Assemble Scene
+    // -------------------------------------------------------------------------
+    buildTentInterior();
+    buildArenaFloorAndRing();
+    const crestGear = buildBleachersAndEntrance();
+    buildKingPolesAndMachinery();
+    buildOverheadRiggingAndNet();
+    buildSteamSystem();
+    buildDustMotes();
+    buildLighting();
+
+    // -------------------------------------------------------------------------
+    // UI Controls & Smooth Camera Presets
+    // -------------------------------------------------------------------------
+    let paused = false;
+    let camTransition = null;
+
+    document.querySelectorAll('.hud-btn[data-view]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const viewName = btn.dataset.view;
+        const v = CAMERA_VIEWS[viewName];
+        if (!v) return;
+        document.querySelectorAll('.hud-btn[data-view]').forEach((b) => b.classList.remove('active'));
+        btn.classList.add('active');
+        currentBaseFov = v.fov;
+        camTransition = {
+          startPos: camera.position.clone(),
+          endPos: v.pos.clone(),
+          startTarget: controls.target.clone(),
+          endTarget: v.target.clone(),
+          startFov: camera.fov,
+          endFov: computeResponsiveFov(v.fov),
+          elapsed: 0,
+          duration: 0.95,
+        };
+      });
+    });
+
+    const pauseBtn = document.getElementById('pauseBtn');
+    pauseBtn.addEventListener('click', () => {
+      paused = !paused;
+      pauseBtn.textContent = paused ? 'Play' : 'Pause';
+      pauseBtn.classList.toggle('active', paused);
+    });
+
+    // Cancel camera glide if user grabs the scene manually
+    controls.addEventListener('start', () => {
+      camTransition = null;
+    });
+
+    window.addEventListener('resize', () => {
+      camera.aspect = window.innerWidth / Math.max(1, window.innerHeight);
+      camera.fov = computeResponsiveFov(currentBaseFov);
+      camera.updateProjectionMatrix();
+      renderer.setSize(window.innerWidth, window.innerHeight);
+    });
+
+    // -------------------------------------------------------------------------
+    // Animation Loop (Starts mid-dramatic-swing so frame 1 looks alive!)
+    // -------------------------------------------------------------------------
+    let simTime = 1.05; // Start right near peak dramatic swing reach!
+    let lastNow = performance.now();
+    const tmpCatcherPos = new THREE.Vector3();
+    const tmpFlyerPos = new THREE.Vector3();
+
+    function updateScene(dt) {
+      if (!paused) simTime += dt;
+
+      // 1. Synchronized pendulum swing of Catcher & Flyer trapezes
+      const omega = 1.48;
+      const swingSin = Math.sin(simTime * omega);
+      const swingCos = Math.cos(simTime * omega);
+
+      const catcherAngle = 0.27 * swingSin;
+      const flyerAngle = -0.68 * swingSin;
+
+      catcherTrap.pivot.rotation.z = catcherAngle;
+      flyerTrap.pivot.rotation.z = flyerAngle;
+
+      // Dynamic expressive body posture synchronized to arc phase
+      const reachFactor = smoothstep(-0.2, 0.95, swingSin);
+      catcher.spine.rotation.z = -0.38 - 0.16 * reachFactor;
+      catcher.armL.root.rotation.z = 2.04 + 0.22 * reachFactor;
+      catcher.armR.root.rotation.z = 1.96 + 0.22 * reachFactor;
+      catcher.sash.rotation.z = -0.25 + 0.28 * swingCos;
+
+      // Keep Flyer's gripping hand locked tightly onto the bar while legs & reaching arm breathe dynamically
+      flyer.armR.root.rotation.z = 1.06 + 0.22 * reachFactor;
+      flyer.armR.joint.rotation.z = 0.10 + 0.18 * (1 - reachFactor);
+      flyer.legL.root.rotation.z = -0.62 + 0.22 * swingCos;
+      flyer.legR.root.rotation.z = -0.46 + 0.18 * swingCos;
+      flyer.sash.rotation.z = 0.12 - 0.34 * swingCos;
+
+      // 2. Interlocking clockwork gears & entrance crest gear
+      animatedGears.forEach((g) => {
+        g.mesh.rotation.z = simTime * g.speed + g.phase;
+      });
+      crestGear.rotation.z = -simTime * 0.22;
+
+      // 3. Subtle amber pressure valve pulsing
+      pressureValves.forEach((vm, idx) => {
+        vm.emissiveIntensity = 1.85 + 0.55 * Math.sin(simTime * 2.7 + idx * 1.4);
+      });
+
+      // 4. Overhead volumetric spotlight cones gently tracking performers & sweeping the ring
+      catcherTrap.barGroup.getWorldPosition(tmpCatcherPos);
+      flyerTrap.barGroup.getWorldPosition(tmpFlyerPos);
+      tmpCatcherPos.y -= 1.05;
+      tmpCatcherPos.x += 0.65;
+      tmpFlyerPos.y -= 0.95;
+
+      overheadSpotCones.forEach((cm) => {
+        cm.uniforms.uTime.value = simTime;
+      });
+      overheadSpotTargets.forEach((st) => {
+        if (st.track === 'catcher') {
+          st.pivot.lookAt(tmpCatcherPos);
+        } else if (st.track === 'flyer') {
+          st.pivot.lookAt(tmpFlyerPos);
+        } else if (st.track === 'sweepA') {
+          st.pivot.lookAt(
+            st.baseTarget.x + Math.sin(simTime * 0.55) * 2.6,
+            st.baseTarget.y,
+            st.baseTarget.z + Math.cos(simTime * 0.42) * 1.8
+          );
+        } else if (st.track === 'sweepB') {
+          st.pivot.lookAt(
+            st.baseTarget.x - Math.sin(simTime * 0.48) * 2.4,
+            st.baseTarget.y,
+            st.baseTarget.z - Math.cos(simTime * 0.39) * 1.6
+          );
+        }
+      });
+
+      // 5. Rising animated steam puffs
+      if (!paused) {
+        steamPuffs.forEach((p) => {
+          p.age += dt;
+          if (p.age >= p.life) p.age -= p.life;
+          const t = p.age / p.life;
+          p.sprite.position.set(
+            p.origin.x + p.driftX * t * 2.0 + Math.sin(t * 4.5 + p.origin.y) * 0.12,
+            p.origin.y + p.rise * t * 2.5,
+            p.origin.z + p.driftZ * t * 2.0
+          );
+          const sc = lerp(0.32, 1.55, t);
+          p.sprite.scale.setScalar(sc);
+          p.sprite.material.rotation += p.spin * dt;
+          p.sprite.material.opacity = Math.sin(t * Math.PI) * 0.34;
+        });
+      } else {
+        steamPuffs.forEach((p) => {
+          const t = p.age / p.life;
+          p.sprite.position.set(
+            p.origin.x + p.driftX * t * 2.0 + Math.sin(t * 4.5 + p.origin.y) * 0.12,
+            p.origin.y + p.rise * t * 2.5,
+            p.origin.z + p.driftZ * t * 2.0
+          );
+          p.sprite.scale.setScalar(lerp(0.32, 1.55, t));
+          p.sprite.material.opacity = Math.sin(t * Math.PI) * 0.34;
+        });
+      }
+
+      // 6. Floating dust motes gently swirling through the spotlight beams
+      if (dustPoints) {
+        dustPoints.rotation.y = simTime * 0.025;
+        dustPoints.position.y = Math.sin(simTime * 0.28) * 0.18;
+      }
+
+      // 7. Smooth camera preset glide
+      if (camTransition) {
+        camTransition.elapsed += dt;
+        const u = clamp(camTransition.elapsed / camTransition.duration, 0, 1);
+        const ease = u * u * (3 - 2 * u);
+        camera.position.lerpVectors(camTransition.startPos, camTransition.endPos, ease);
+        controls.target.lerpVectors(camTransition.startTarget, camTransition.endTarget, ease);
+        camera.fov = lerp(camTransition.startFov, camTransition.endFov, ease);
+        camera.updateProjectionMatrix();
+        if (u >= 1) camTransition = null;
+      }
+
+      controls.update();
+    }
+
+    // Perform an initial synchronous update so frame 1 is fully posed & glowing
+    updateScene(0);
+    renderer.render(scene, camera);
+
+    function animate(now) {
+      requestAnimationFrame(animate);
+      const dt = Math.min(0.05, Math.max(0.001, (now - lastNow) * 0.001));
+      lastNow = now;
+      updateScene(dt);
+      renderer.render(scene, camera);
+    }
+    requestAnimationFrame(animate);
+  </script>
+</body>
+</html>

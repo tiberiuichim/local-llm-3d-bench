@@ -1,0 +1,589 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
+<script type="importmap">
+{
+  "imports": {
+    "three": "../../vendor/three/build/three.module.min.js",
+    "three/addons/": "../../vendor/three/examples/jsm/"
+  }
+}
+</script>
+
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Brass Clockwork Orrery</title>
+<style>
+  html, body { margin:0; padding:0; width:100vw; height:100vh; overflow:hidden; background:#0a0806; }
+  #app { width:100%; height:100%; }
+  canvas { display:block; }
+  .overlay-title {
+    position:fixed; top:22px; left:28px; pointer-events:none; z-index:10;
+    font-family: Georgia, 'Times New Roman', serif; color:#e8c766;
+    text-shadow: 0 2px 12px rgba(0,0,0,.9), 0 0 24px rgba(255,180,60,.25);
+  }
+  .overlay-title h1 { margin:0; font-size:26px; letter-spacing:6px; font-weight:400; }
+  .overlay-title p { margin:6px 0 0 2px; font-size:11px; letter-spacing:4px; color:#b89a55; text-transform:uppercase; }
+  .overlay-hint {
+    position:fixed; bottom:18px; left:50%; transform:translateX(-50%); pointer-events:none; z-index:10;
+    font-family: Georgia, serif; font-size:12px; letter-spacing:2px; color:#cbb27a;
+    background:rgba(10,6,2,.45); border:1px solid rgba(201,162,39,.35); border-radius:20px;
+    padding:7px 16px; backdrop-filter: blur(4px); white-space:nowrap;
+  }
+</style>
+</head>
+<body>
+<div id="app"></div>
+<div class="overlay-title"><h1>BRASS ORRERY</h1><p>Clockwork Solar System &middot; c. 1890</p></div>
+<div class="overlay-hint">Drag to orbit &nbsp;&middot;&nbsp; Scroll to zoom &nbsp;&middot;&nbsp; Right-drag to pan</div>
+
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+/* ---------- Renderer / Scene / Camera ---------- */
+const container = document.getElementById('app');
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.15;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+container.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x0a0806);
+scene.fog = new THREE.Fog(0x0a0806, 28, 58);
+
+const camera = new THREE.PerspectiveCamera(42, window.innerWidth / window.innerHeight, 0.1, 200);
+camera.position.set(11.5, 8.1, 13.2);
+
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.target.set(0, 3.3, 0);
+controls.enableDamping = true;
+controls.dampingFactor = 0.06;
+controls.minDistance = 6;
+controls.maxDistance = 32;
+controls.maxPolarAngle = 1.48;
+
+/* ---------- Procedural studio environment for PBR metals ---------- */
+function createStudioEnvironment() {
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  const envScene = new THREE.Scene();
+  envScene.background = new THREE.Color(0x050505);
+  const geo = new THREE.PlaneGeometry(10, 10);
+  function panel(hex, intensity, pos) {
+    const mat = new THREE.MeshBasicMaterial({ color: new THREE.Color(hex).multiplyScalar(intensity) });
+    const m = new THREE.Mesh(geo, mat);
+    m.position.set(pos[0], pos[1], pos[2]);
+    m.lookAt(0, 0, 0);
+    envScene.add(m);
+  }
+  panel(0xffffff, 6.0, [0, 10, 0]);
+  panel(0xffd9a0, 3.0, [8, 4, 4]);
+  panel(0x88aaff, 2.6, [-8, 4, -6]);
+  panel(0xffffff, 1.2, [0, 3, 10]);
+  panel(0x442200, 1.0, [-6, 2, 6]);
+  panel(0x223344, 1.0, [6, 2, -8]);
+  const rt = pmrem.fromScene(envScene, 0.04);
+  return rt.texture;
+}
+scene.environment = createStudioEnvironment();
+
+/* ---------- Lights ---------- */
+scene.add(new THREE.HemisphereLight(0x334455, 0x221100, 0.5));
+const rimLight = new THREE.DirectionalLight(0x8fb4ff, 2.2);
+rimLight.position.set(-9, 9, -7);
+rimLight.castShadow = true;
+rimLight.shadow.mapSize.set(2048, 2048);
+rimLight.shadow.camera.left = -13; rimLight.shadow.camera.right = 13;
+rimLight.shadow.camera.top = 13; rimLight.shadow.camera.bottom = -13;
+rimLight.shadow.camera.near = 1; rimLight.shadow.camera.far = 40;
+rimLight.shadow.bias = -0.0005;
+rimLight.target.position.set(0, 3, 0);
+scene.add(rimLight, rimLight.target);
+const fillLight = new THREE.DirectionalLight(0xffd9a0, 0.7);
+fillLight.position.set(8, 5, 8);
+scene.add(fillLight);
+
+/* ---------- Canvas texture helpers ---------- */
+function canvasTexture(w, h, draw) {
+  const c = document.createElement('canvas'); c.width = w; c.height = h;
+  draw(c.getContext('2d'), w, h);
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  t.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+  return t;
+}
+
+function makeWoodTexture() {
+  return canvasTexture(1024, 1024, (ctx) => {
+    ctx.fillStyle = '#2b1408'; ctx.fillRect(0, 0, 1024, 1024);
+    const g = ctx.createLinearGradient(0, 0, 1024, 1024);
+    g.addColorStop(0, 'rgba(90,45,18,0.35)'); g.addColorStop(0.5, 'rgba(30,14,5,0.1)'); g.addColorStop(1, 'rgba(70,35,14,0.35)');
+    ctx.fillStyle = g; ctx.fillRect(0, 0, 1024, 1024);
+    for (let i = 0; i < 190; i++) {
+      const y0 = Math.random() * 1024;
+      const dark = Math.random() > 0.45;
+      ctx.strokeStyle = dark ? `rgba(18,7,2,${0.25 + Math.random() * 0.4})` : `rgba(140,85,40,${0.12 + Math.random() * 0.22})`;
+      ctx.lineWidth = 1 + Math.random() * 2.6;
+      ctx.beginPath();
+      for (let x = 0; x <= 1024; x += 32) {
+        const y = y0 + Math.sin(x * 0.008 + i * 1.7) * 4 + (Math.random() - 0.5) * 2;
+        x === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
+      }
+      ctx.stroke();
+    }
+    for (let k = 0; k < 5; k++) {
+      const cx = 120 + Math.random() * 780, cy = 120 + Math.random() * 780;
+      for (let r = 4; r < 26; r += 5) {
+        ctx.strokeStyle = 'rgba(15,6,2,0.55)'; ctx.lineWidth = 1.6;
+        ctx.beginPath(); ctx.ellipse(cx, cy, r * 1.6, r, 0.3, 0, Math.PI * 2); ctx.stroke();
+      }
+    }
+    for (let x = 0; x <= 1024; x += 256) {
+      ctx.fillStyle = 'rgba(8,3,1,0.85)'; ctx.fillRect(x, 0, 3, 1024);
+      ctx.fillStyle = 'rgba(160,100,50,0.35)'; ctx.fillRect(x + 3, 0, 1, 1024);
+    }
+  });
+}
+
+function makeDialTexture() {
+  return canvasTexture(1024, 1024, (ctx) => {
+    ctx.translate(512, 512);
+    const grad = ctx.createRadialGradient(0, 0, 60, 0, 0, 512);
+    grad.addColorStop(0, '#8a6d2f'); grad.addColorStop(0.55, '#c9a83f'); grad.addColorStop(0.85, '#d9b84a'); grad.addColorStop(1, '#7a5f24');
+    ctx.fillStyle = grad; ctx.beginPath(); ctx.arc(0, 0, 512, 0, Math.PI * 2); ctx.fill();
+    for (let i = 0; i < 220; i++) {
+      const a = Math.random() * Math.PI * 2;
+      ctx.strokeStyle = `rgba(60,42,10,${0.04 + Math.random() * 0.06})`; ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.moveTo(Math.cos(a) * 120, Math.sin(a) * 120); ctx.lineTo(Math.cos(a) * 510, Math.sin(a) * 510); ctx.stroke();
+    }
+    const ring = (r, w) => { ctx.strokeStyle = '#2e2005'; ctx.lineWidth = w; ctx.beginPath(); ctx.arc(0, 0, r, 0, Math.PI * 2); ctx.stroke(); };
+    ring(505, 4); ring(494, 2); ring(352, 3); ring(342, 1.5);
+    for (let d = 0; d < 360; d++) {
+      const a = (d * Math.PI / 180) - Math.PI / 2;
+      const major = d % 30 === 0, medium = d % 10 === 0;
+      const r1 = major ? 460 : medium ? 472 : 482, r2 = 505;
+      ctx.strokeStyle = '#2e2005'; ctx.lineWidth = major ? 4 : medium ? 2.5 : 1.2;
+      ctx.beginPath(); ctx.moveTo(Math.cos(a) * r1, Math.sin(a) * r1); ctx.lineTo(Math.cos(a) * r2, Math.sin(a) * r2); ctx.stroke();
+    }
+    ctx.fillStyle = '#2e2005'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.font = 'bold 34px Georgia, serif';
+    for (let d = 0; d < 360; d += 30) {
+      const a = (d * Math.PI / 180) - Math.PI / 2;
+      ctx.fillText(String(d), Math.cos(a) * 436, Math.sin(a) * 436);
+    }
+    const signs = ['♈','♉','♊','♋','♌','♍','♎','♏','♐','♑','♒','♓'];
+    ctx.font = '46px Georgia, serif';
+    signs.forEach((s, i) => {
+      const a = (i * 30 * Math.PI / 180) - Math.PI / 2 + Math.PI / 12;
+      ctx.fillText(s, Math.cos(a) * 388, Math.sin(a) * 388);
+    });
+    for (let i = 0; i < 72; i++) {
+      const a = (i / 72) * Math.PI * 2;
+      ctx.beginPath(); ctx.arc(Math.cos(a) * 347, Math.sin(a) * 347, 2.2, 0, Math.PI * 2); ctx.fill();
+    }
+  });
+}
+
+function makeSunTexture() {
+  return canvasTexture(512, 256, (ctx) => {
+    ctx.fillStyle = '#ff7a00'; ctx.fillRect(0, 0, 512, 256);
+    const cols = ['#ffcc33', '#ffdd66', '#ff6600', '#fff2b0', '#ff9933', '#ffe680'];
+    for (let i = 0; i < 900; i++) {
+      ctx.fillStyle = cols[i % cols.length]; ctx.globalAlpha = 0.25 + Math.random() * 0.55;
+      ctx.beginPath(); ctx.arc(Math.random() * 512, Math.random() * 256, 2 + Math.random() * 9, 0, Math.PI * 2); ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+  });
+}
+
+function makePlanetTexture(kind) {
+  return canvasTexture(512, 256, (ctx) => {
+    if (kind === 'mercury') {
+      ctx.fillStyle = '#8f8f8f'; ctx.fillRect(0, 0, 512, 256);
+      for (let i = 0; i < 220; i++) {
+        const x = Math.random() * 512, y = Math.random() * 256, r = 2 + Math.random() * 9;
+        ctx.fillStyle = Math.random() > 0.5 ? 'rgba(70,70,70,0.5)' : 'rgba(200,200,200,0.4)';
+        ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill();
+        ctx.strokeStyle = 'rgba(50,50,50,0.5)'; ctx.stroke();
+      }
+    } else if (kind === 'venus') {
+      ctx.fillStyle = '#d9b878'; ctx.fillRect(0, 0, 512, 256);
+      for (let y = 0; y < 256; y += 22) {
+        ctx.fillStyle = (y / 22) % 2 ? 'rgba(240,215,160,0.55)' : 'rgba(180,140,80,0.5)';
+        ctx.beginPath();
+        for (let x = 0; x <= 512; x += 16) { const yy = y + Math.sin(x * 0.02 + y) * 6; x === 0 ? ctx.moveTo(x, yy) : ctx.lineTo(x, yy); }
+        for (let x = 512; x >= 0; x -= 16) ctx.lineTo(x, y + 14 + Math.sin(x * 0.02 + y) * 6);
+        ctx.closePath(); ctx.fill();
+      }
+    } else if (kind === 'earth') {
+      ctx.fillStyle = '#2f6fb2'; ctx.fillRect(0, 0, 512, 256);
+      for (let b = 0; b < 14; b++) {
+        const cx = 40 + Math.random() * 432, cy = 55 + Math.random() * 146;
+        for (let j = 0; j < 9; j++) {
+          ctx.fillStyle = Math.random() > 0.4 ? '#3a8a4a' : '#8a6a3a'; ctx.globalAlpha = 0.9;
+          ctx.beginPath(); ctx.arc(cx + (Math.random() - 0.5) * 55, cy + (Math.random() - 0.5) * 30, 8 + Math.random() * 16, 0, Math.PI * 2); ctx.fill();
+        }
+      }
+      ctx.globalAlpha = 1; ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, 512, 16); ctx.fillRect(0, 240, 512, 16);
+      for (let i = 0; i < 45; i++) {
+        ctx.fillStyle = 'rgba(255,255,255,0.55)';
+        ctx.beginPath(); ctx.ellipse(Math.random() * 512, 30 + Math.random() * 196, 18 + Math.random() * 30, 4 + Math.random() * 6, 0, 0, Math.PI * 2); ctx.fill();
+      }
+    } else if (kind === 'mars') {
+      ctx.fillStyle = '#b85a3e'; ctx.fillRect(0, 0, 512, 256);
+      for (let i = 0; i < 34; i++) {
+        ctx.fillStyle = Math.random() > 0.5 ? 'rgba(138,61,40,0.55)' : 'rgba(217,138,94,0.5)';
+        ctx.beginPath(); ctx.ellipse(Math.random() * 512, 30 + Math.random() * 196, 14 + Math.random() * 34, 8 + Math.random() * 16, 0, 0, Math.PI * 2); ctx.fill();
+      }
+      ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, 512, 12);
+    } else if (kind === 'jupiter') {
+      const bands = ['#d8b98a', '#b98a5a', '#e8d3a8', '#a67c4e', '#dcc09a', '#8a5f3a', '#e6cfa0', '#c49a68'];
+      for (let y = 0, i = 0; y < 256; y += 18, i++) { ctx.fillStyle = bands[i % bands.length]; ctx.fillRect(0, y, 512, 18); }
+      ctx.fillStyle = '#c65a3a'; ctx.beginPath(); ctx.ellipse(330, 152, 46, 22, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = '#8a3d28'; ctx.lineWidth = 3; ctx.stroke();
+      for (let i = 0; i < 40; i++) { ctx.fillStyle = 'rgba(255,240,210,0.35)'; ctx.beginPath(); ctx.ellipse(Math.random() * 512, Math.random() * 256, 12 + Math.random() * 22, 3 + Math.random() * 5, 0, 0, Math.PI * 2); ctx.fill(); }
+    } else { // saturn
+      const bands = ['#d9c08a', '#cbb27a', '#e6d3a0', '#bfa06a', '#e0cb96', '#c9ad72'];
+      for (let y = 0, i = 0; y < 256; y += 16, i++) { ctx.fillStyle = bands[i % bands.length]; ctx.fillRect(0, y, 512, 16); }
+    }
+  });
+}
+
+function makeRingTexture() {
+  return canvasTexture(512, 512, (ctx) => {
+    ctx.clearRect(0, 0, 512, 512);
+    const rnd = (n) => { const x = Math.sin(n * 127.1) * 43758.5453; return x - Math.floor(x); };
+    const inner = 147, outer = 256;
+    for (let r = inner; r < outer; r += 3) {
+      if (r > 206 && r < 216) continue; // Cassini division
+      const a = 0.22 + 0.55 * Math.abs(Math.sin(r * 0.35)) * (0.5 + rnd(r) * 0.5);
+      ctx.strokeStyle = rnd(r * 2) > 0.5 ? `rgba(217,192,138,${a})` : `rgba(191,160,106,${a})`;
+      ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.arc(256, 256, r, 0, Math.PI * 2); ctx.stroke();
+    }
+  });
+}
+
+function makeGlowTexture() {
+  return canvasTexture(256, 256, (ctx) => {
+    const g = ctx.createRadialGradient(128, 128, 0, 128, 128, 128);
+    g.addColorStop(0, 'rgba(255,240,200,1)'); g.addColorStop(0.25, 'rgba(255,200,90,0.55)');
+    g.addColorStop(0.6, 'rgba(255,140,30,0.18)'); g.addColorStop(1, 'rgba(255,120,20,0)');
+    ctx.fillStyle = g; ctx.fillRect(0, 0, 256, 256);
+  });
+}
+
+/* ---------- Materials ---------- */
+const brass = new THREE.MeshStandardMaterial({ color: 0xc9a227, metalness: 1.0, roughness: 0.28, envMapIntensity: 1.1 });
+const brassDark = new THREE.MeshStandardMaterial({ color: 0x8a6d2f, metalness: 1.0, roughness: 0.38, envMapIntensity: 1.0 });
+const brassPolished = new THREE.MeshStandardMaterial({ color: 0xe6c15c, metalness: 1.0, roughness: 0.14, envMapIntensity: 1.2 });
+const brassAntique = new THREE.MeshStandardMaterial({ color: 0xa67c2e, metalness: 1.0, roughness: 0.45, envMapIntensity: 0.9 });
+
+/* ---------- Gear geometry (real teeth, extruded) ---------- */
+function createGearGeometry({ teeth = 24, pitchRadius = 1, thickness = 0.18, toothHeight = 0.18, hubRadius = 0.22, boreRadius = 0.08, lighteningHoles = 5, holeRadius = 0.12 } = {}) {
+  const shape = new THREE.Shape();
+  const rootRadius = pitchRadius - toothHeight * 0.5;
+  const tipRadius = pitchRadius + toothHeight * 0.5;
+  const step = (Math.PI * 2) / teeth;
+  for (let i = 0; i < teeth; i++) {
+    const a0 = i * step;
+    const pts = [
+      [rootRadius, a0], [rootRadius, a0 + step * 0.18], [tipRadius, a0 + step * 0.34],
+      [tipRadius, a0 + step * 0.62], [rootRadius, a0 + step * 0.78], [rootRadius, a0 + step]
+    ];
+    pts.forEach(([r, a], idx) => {
+      const x = Math.cos(a) * r, y = Math.sin(a) * r;
+      if (i === 0 && idx === 0) shape.moveTo(x, y); else shape.lineTo(x, y);
+    });
+  }
+  shape.closePath();
+  const bore = new THREE.Path(); bore.absarc(0, 0, boreRadius, 0, Math.PI * 2, true); shape.holes.push(bore);
+  if (lighteningHoles > 0 && rootRadius > hubRadius + holeRadius * 2.2) {
+    const hcr = (hubRadius + rootRadius) / 2;
+    for (let j = 0; j < lighteningHoles; j++) {
+      const a = (j / lighteningHoles) * Math.PI * 2 + step * 0.5;
+      const hole = new THREE.Path();
+      hole.absarc(Math.cos(a) * hcr, Math.sin(a) * hcr, holeRadius, 0, Math.PI * 2, true);
+      shape.holes.push(hole);
+    }
+  }
+  const geo = new THREE.ExtrudeGeometry(shape, { depth: thickness, bevelEnabled: true, bevelThickness: 0.02, bevelSize: 0.02, bevelSegments: 2, curveSegments: 24, steps: 1 });
+  geo.translate(0, 0, -thickness / 2);
+  return geo;
+}
+function makeHorizontalGear(params, mat) {
+  const group = new THREE.Group();
+  const mesh = new THREE.Mesh(createGearGeometry(params), mat);
+  mesh.rotation.x = -Math.PI / 2; mesh.castShadow = true; mesh.receiveShadow = true;
+  group.add(mesh);
+  const hub = new THREE.Mesh(new THREE.CylinderGeometry(params.hubRadius * 1.08, params.hubRadius * 1.08, params.thickness + 0.14, 24), mat);
+  hub.castShadow = true; group.add(hub);
+  const cap = new THREE.Mesh(new THREE.SphereGeometry(params.hubRadius * 0.55, 20, 12), brassPolished);
+  cap.position.y = (params.thickness + 0.14) / 2 + 0.02; cap.scale.y = 0.6; group.add(cap);
+  return group;
+}
+function makeVerticalGear(params, mat) {
+  const group = new THREE.Group();
+  const mesh = new THREE.Mesh(createGearGeometry(params), mat);
+  mesh.castShadow = true; mesh.receiveShadow = true; group.add(mesh);
+  const hub = new THREE.Mesh(new THREE.CylinderGeometry(params.hubRadius * 1.08, params.hubRadius * 1.08, params.thickness + 0.12, 24), mat);
+  hub.rotation.x = Math.PI / 2; hub.castShadow = true; group.add(hub);
+  return group;
+}
+function createRodBetween(p1, p2, radius, mat) {
+  const dir = new THREE.Vector3().subVectors(p2, p1);
+  const len = dir.length();
+  const mesh = new THREE.Mesh(new THREE.CylinderGeometry(radius, radius, len, 12), mat);
+  mesh.position.copy(p1).addScaledVector(dir, 0.5);
+  mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.clone().normalize());
+  mesh.castShadow = true;
+  return mesh;
+}
+function addTorus(parent, radius, tube, y, mat) {
+  const m = new THREE.Mesh(new THREE.TorusGeometry(radius, tube, 16, 96), mat);
+  m.rotation.x = Math.PI / 2; m.position.y = y; m.castShadow = true; m.receiveShadow = true;
+  parent.add(m); return m;
+}
+
+/* ---------- Mahogany table ---------- */
+const woodTex = makeWoodTexture();
+woodTex.wrapS = woodTex.wrapT = THREE.RepeatWrapping; woodTex.repeat.set(2, 2);
+const table = new THREE.Mesh(
+  new THREE.PlaneGeometry(70, 70),
+  new THREE.MeshStandardMaterial({ map: woodTex, bumpMap: woodTex, bumpScale: 0.02, roughness: 0.55, metalness: 0.05, envMapIntensity: 0.4 })
+);
+table.rotation.x = -Math.PI / 2; table.receiveShadow = true;
+scene.add(table);
+
+/* ---------- Turned brass base ---------- */
+const baseGroup = new THREE.Group(); baseGroup.position.y = 0.12; scene.add(baseGroup);
+const baseProfile = [
+  [0.0, 0.0], [4.7, 0.0], [4.95, 0.12], [5.0, 0.3], [4.7, 0.45], [4.85, 0.62],
+  [4.3, 0.78], [4.4, 0.95], [3.9, 1.08], [4.0, 1.22], [3.5, 1.32], [4.55, 1.32], [4.55, 1.42], [0.0, 1.42]
+].map(p => new THREE.Vector2(p[0], p[1]));
+const baseMesh = new THREE.Mesh(new THREE.LatheGeometry(baseProfile, 72), brass);
+baseMesh.castShadow = true; baseMesh.receiveShadow = true; baseGroup.add(baseMesh);
+addTorus(baseGroup, 4.92, 0.08, 0.42, brassPolished);
+addTorus(baseGroup, 4.32, 0.07, 0.88, brassDark);
+addTorus(baseGroup, 3.52, 0.06, 1.34, brassPolished);
+for (let i = 0; i < 6; i++) {
+  const a = (i / 6) * Math.PI * 2;
+  const foot = new THREE.Mesh(new THREE.SphereGeometry(0.22, 24, 16), brassDark);
+  foot.scale.y = 0.7; foot.position.set(Math.cos(a) * 4.35, 0.16, Math.sin(a) * 4.35);
+  foot.castShadow = true; scene.add(foot);
+}
+
+/* ---------- Engraved degree / zodiac dial ---------- */
+const dialTopMat = new THREE.MeshStandardMaterial({ map: makeDialTexture(), metalness: 0.85, roughness: 0.35, envMapIntensity: 1.0 });
+const dial = new THREE.Mesh(new THREE.CylinderGeometry(4.55, 4.55, 0.08, 72), [brassDark, dialTopMat, brassDark]);
+dial.position.y = 1.58; dial.receiveShadow = true; dial.castShadow = true; scene.add(dial);
+
+/* ---------- Open gear housing ---------- */
+const housing = new THREE.Group(); scene.add(housing);
+const bottomPlate = new THREE.Mesh(new THREE.CylinderGeometry(2.95, 3.05, 0.12, 64), brassDark);
+bottomPlate.position.y = 1.68; bottomPlate.castShadow = true; bottomPlate.receiveShadow = true; housing.add(bottomPlate);
+addTorus(housing, 2.9, 0.1, 1.74, brass);
+addTorus(housing, 2.85, 0.13, 3.05, brass);
+for (let i = 0; i < 4; i++) {
+  const a = Math.PI / 4 + i * Math.PI / 2;
+  const pillar = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.09, 1.31, 16), brassPolished);
+  pillar.position.set(Math.cos(a) * 2.85, 2.395, Math.sin(a) * 2.85); pillar.castShadow = true; housing.add(pillar);
+  [1.78, 3.02].forEach(y => {
+    const s = new THREE.Mesh(new THREE.SphereGeometry(0.13, 18, 12), brass);
+    s.position.set(Math.cos(a) * 2.85, y, Math.sin(a) * 2.85); housing.add(s);
+  });
+  const spoke = new THREE.Group(); spoke.rotation.y = -a;
+  const box = new THREE.Mesh(new THREE.BoxGeometry(2.85, 0.1, 0.22), brassDark);
+  box.position.x = 1.425; box.castShadow = true; spoke.add(box); spoke.position.y = 3.05; housing.add(spoke);
+}
+const centerHub = new THREE.Mesh(new THREE.CylinderGeometry(0.35, 0.35, 0.18, 24), brass);
+centerHub.position.y = 3.05; housing.add(centerHub);
+const column = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.38, 1.4, 32), brassDark);
+column.position.y = 2.35; column.castShadow = true; housing.add(column);
+addTorus(housing, 0.36, 0.06, 1.9, brassPolished);
+addTorus(housing, 0.36, 0.06, 2.8, brassPolished);
+
+/* Central spindle */
+const spindle = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.13, 5.65, 20), brassPolished);
+spindle.position.y = 4.525; spindle.castShadow = true; scene.add(spindle);
+const finial = new THREE.Mesh(new THREE.SphereGeometry(0.16, 24, 16), brassPolished);
+finial.position.y = 7.38; scene.add(finial);
+const finialCone = new THREE.Mesh(new THREE.ConeGeometry(0.12, 0.3, 16), brass);
+finialCone.position.y = 7.62; scene.add(finialCone);
+
+/* ---------- Interlocking gear train ---------- */
+const centralGearGroup = makeHorizontalGear(
+  { teeth: 32, pitchRadius: 1.35, thickness: 0.2, toothHeight: 0.22, hubRadius: 0.3, boreRadius: 0.14, lighteningHoles: 6, holeRadius: 0.13 }, brass);
+centralGearGroup.position.y = 2.35; scene.add(centralGearGroup);
+
+const satellites = [];
+[0, Math.PI / 2, Math.PI, Math.PI * 1.5].forEach((ang) => {
+  const g = makeHorizontalGear(
+    { teeth: 17, pitchRadius: 0.72, thickness: 0.18, toothHeight: 0.22, hubRadius: 0.18, boreRadius: 0.07, lighteningHoles: 4, holeRadius: 0.09 }, brassDark);
+  g.position.set(Math.cos(ang) * 2.11, 2.35, Math.sin(ang) * 2.11);
+  const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 0.85, 12), brassPolished);
+  shaft.position.y = 0.425; g.add(shaft);
+  const pinion = makeHorizontalGear(
+    { teeth: 12, pitchRadius: 0.42, thickness: 0.12, toothHeight: 0.16, hubRadius: 0.12, boreRadius: 0.06, lighteningHoles: 0 }, brassPolished);
+  pinion.position.y = 0.85; g.add(pinion);
+  scene.add(g);
+  satellites.push({ group: g, phase: -ang + Math.PI / 17 });
+});
+
+/* Front display gear pair (vertical) */
+const bracket1 = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.18, 0.45), brassDark);
+bracket1.position.set(0, 2.35, 2.95); scene.add(bracket1);
+const bracket2 = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.18, 0.45), brassDark);
+bracket2.position.set(0.9, 2.35, 2.95); scene.add(bracket2);
+const frontGearGroup = makeVerticalGear(
+  { teeth: 16, pitchRadius: 0.55, thickness: 0.12, toothHeight: 0.18, hubRadius: 0.16, boreRadius: 0.06, lighteningHoles: 4, holeRadius: 0.07 }, brass);
+frontGearGroup.position.set(0, 2.35, 3.15); scene.add(frontGearGroup);
+const frontPinionGroup = makeVerticalGear(
+  { teeth: 10, pitchRadius: 0.32, thickness: 0.12, toothHeight: 0.18, hubRadius: 0.12, boreRadius: 0.05, lighteningHoles: 0 }, brassPolished);
+frontPinionGroup.position.set(0.9, 2.35, 3.15); scene.add(frontPinionGroup);
+
+/* ---------- Sun ---------- */
+const sunGroup = new THREE.Group(); sunGroup.position.set(0, 6.05, 0); scene.add(sunGroup);
+const sunTex = makeSunTexture();
+const sunMesh = new THREE.Mesh(
+  new THREE.SphereGeometry(1.15, 48, 32),
+  new THREE.MeshStandardMaterial({ map: sunTex, emissiveMap: sunTex, emissive: 0xff9a2a, emissiveIntensity: 1.35, roughness: 0.55, metalness: 0.0 })
+);
+sunMesh.castShadow = true; sunGroup.add(sunMesh);
+const cradle = new THREE.Mesh(new THREE.TorusGeometry(0.35, 0.06, 14, 32), brass);
+cradle.rotation.x = Math.PI / 2; cradle.position.y = -1.05; sunGroup.add(cradle);
+const glowTex = makeGlowTexture();
+const glow1 = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTex, color: 0xffcc66, transparent: true, opacity: 0.9, blending: THREE.AdditiveBlending, depthWrite: false }));
+glow1.scale.set(5.5, 5.5, 1); sunGroup.add(glow1);
+const glow2 = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTex, color: 0xff9933, transparent: true, opacity: 0.3, blending: THREE.AdditiveBlending, depthWrite: false }));
+glow2.scale.set(9.5, 9.5, 1); sunGroup.add(glow2);
+const sunLight = new THREE.PointLight(0xffb347, 160, 0, 2);
+sunGroup.add(sunLight);
+
+/* ---------- Articulated arms & planets ---------- */
+const ringTex = makeRingTexture();
+const planetDefs = [
+  { name: 'Mercury', radius: 2.6, height: 3.6, size: 0.22, kind: 'mercury', spin: 0.8 },
+  { name: 'Venus',   radius: 3.5, height: 3.9, size: 0.38, kind: 'venus',   spin: -0.4 },
+  { name: 'Earth',   radius: 4.4, height: 4.2, size: 0.42, kind: 'earth',   spin: 1.2, moon: true },
+  { name: 'Mars',    radius: 5.3, height: 4.5, size: 0.32, kind: 'mars',    spin: 1.0 },
+  { name: 'Jupiter', radius: 6.8, height: 4.9, size: 0.85, kind: 'jupiter', spin: 2.0 },
+  { name: 'Saturn',  radius: 8.2, height: 5.3, size: 0.72, kind: 'saturn',  spin: 1.6, rings: true, tilt: 0.44 }
+];
+const arms = [];
+planetDefs.forEach((def) => {
+  const group = new THREE.Group(); group.position.y = def.height; scene.add(group);
+  const hub = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.22, 0.28, 24), brass);
+  hub.castShadow = true; group.add(hub);
+  const collar = new THREE.Mesh(new THREE.TorusGeometry(0.24, 0.05, 12, 32), brassPolished);
+  collar.rotation.x = Math.PI / 2; group.add(collar);
+  const rod = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.045, def.radius, 12), brass);
+  rod.rotation.z = -Math.PI / 2; rod.position.x = def.radius / 2; rod.castShadow = true; group.add(rod);
+  const counter = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 0.75, 12), brassDark);
+  counter.rotation.z = -Math.PI / 2; counter.position.x = -0.375; group.add(counter);
+  const weight = new THREE.Mesh(new THREE.SphereGeometry(0.13, 20, 14), brassDark);
+  weight.position.x = -0.78; weight.castShadow = true; group.add(weight);
+  [0.35, 0.7].forEach(f => {
+    const s = new THREE.Mesh(new THREE.SphereGeometry(0.07, 16, 12), brassPolished);
+    s.position.x = def.radius * f; group.add(s);
+  });
+  group.add(createRodBetween(new THREE.Vector3(0, -0.28, 0), new THREE.Vector3(def.radius * 0.45, -0.02, 0), 0.03, brassDark));
+
+  const holderY = def.size + 0.18;
+  const post = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.06, holderY, 12), brassPolished);
+  post.position.set(def.radius, holderY / 2, 0); post.castShadow = true; group.add(post);
+  const postCollar = new THREE.Mesh(new THREE.TorusGeometry(0.08, 0.03, 10, 24), brass);
+  postCollar.rotation.x = Math.PI / 2; postCollar.position.set(def.radius, 0.02, 0); group.add(postCollar);
+
+  const holder = new THREE.Group(); holder.position.set(def.radius, holderY, 0); group.add(holder);
+  const cup = new THREE.Mesh(new THREE.CylinderGeometry(def.size * 0.35, def.size * 0.22, 0.08, 16), brassDark);
+  cup.position.y = -def.size + 0.04; holder.add(cup);
+
+  let planetMesh;
+  if (def.rings) {
+    const tilted = new THREE.Group(); tilted.rotation.z = def.tilt; tilted.rotation.x = 0.12; holder.add(tilted);
+    planetMesh = new THREE.Mesh(new THREE.SphereGeometry(def.size, 48, 32),
+      new THREE.MeshStandardMaterial({ map: makePlanetTexture(def.kind), roughness: 0.8, metalness: 0.0, envMapIntensity: 0.35 }));
+    planetMesh.castShadow = true; tilted.add(planetMesh);
+    const rings = new THREE.Mesh(new THREE.RingGeometry(def.size * 1.35, def.size * 2.35, 128, 1),
+      new THREE.MeshStandardMaterial({ map: ringTex, transparent: true, side: THREE.DoubleSide, roughness: 0.6, metalness: 0.1, depthWrite: false }));
+    rings.rotation.x = -Math.PI / 2; tilted.add(rings);
+  } else {
+    planetMesh = new THREE.Mesh(new THREE.SphereGeometry(def.size, 48, 32),
+      new THREE.MeshStandardMaterial({ map: makePlanetTexture(def.kind), roughness: 0.85, metalness: 0.0, envMapIntensity: 0.35 }));
+    planetMesh.castShadow = true; holder.add(planetMesh);
+  }
+
+  let moonOrbit = null;
+  if (def.moon) {
+    moonOrbit = new THREE.Group(); moonOrbit.position.set(def.radius, holderY, 0); group.add(moonOrbit);
+    const orbitRing = new THREE.Mesh(new THREE.TorusGeometry(0.6, 0.006, 8, 64),
+      new THREE.MeshBasicMaterial({ color: 0xaaaaaa, transparent: true, opacity: 0.35 }));
+    orbitRing.rotation.x = Math.PI / 2; moonOrbit.add(orbitRing);
+    const moon = new THREE.Mesh(new THREE.SphereGeometry(0.11, 24, 16),
+      new THREE.MeshStandardMaterial({ map: makePlanetTexture('mercury'), roughness: 0.95, metalness: 0.0 }));
+    moon.position.x = 0.6; moon.castShadow = true; moonOrbit.add(moon);
+  }
+  arms.push({ group, speed: 1.25 / Math.pow(def.radius, 1.5), planetMesh, spin: def.spin, moonOrbit });
+});
+
+/* ---------- Dust motes ---------- */
+const dustGeo = new THREE.BufferGeometry();
+const dustPos = new Float32Array(250 * 3);
+for (let i = 0; i < 250; i++) {
+  dustPos[i * 3] = (Math.random() - 0.5) * 24;
+  dustPos[i * 3 + 1] = Math.random() * 9;
+  dustPos[i * 3 + 2] = (Math.random() - 0.5) * 24;
+}
+dustGeo.setAttribute('position', new THREE.BufferAttribute(dustPos, 3));
+const dust = new THREE.Points(dustGeo, new THREE.PointsMaterial({ color: 0xffd9a0, size: 0.06, transparent: true, opacity: 0.5, depthWrite: false, blending: THREE.AdditiveBlending }));
+scene.add(dust);
+
+/* ---------- Animation ---------- */
+const clock = new THREE.Clock();
+let centralAngle = 0, frontAngle = 0, elapsed = 0;
+function animate() {
+  requestAnimationFrame(animate);
+  const dt = Math.min(clock.getDelta(), 0.05);
+  elapsed += dt;
+
+  centralAngle += 0.5 * dt;
+  centralGearGroup.rotation.y = centralAngle;
+  satellites.forEach(s => { s.group.rotation.y = -centralAngle * (32 / 17) + s.phase; });
+
+  frontAngle += 0.55 * dt;
+  frontGearGroup.rotation.z = frontAngle;
+  frontPinionGroup.rotation.z = -frontAngle * (16 / 10) + Math.PI / 10;
+
+  arms.forEach(a => {
+    a.group.rotation.y += a.speed * dt;
+    a.planetMesh.rotation.y += a.spin * dt;
+    if (a.moonOrbit) a.moonOrbit.rotation.y += 2.4 * dt;
+  });
+
+  sunMesh.rotation.y += 0.05 * dt;
+  glow1.material.opacity = 0.85 + 0.1 * Math.sin(elapsed * 1.5);
+  const pulse = 5.5 + 0.15 * Math.sin(elapsed * 1.5);
+  glow1.scale.set(pulse, pulse, 1);
+  dust.rotation.y += 0.008 * dt;
+
+  controls.update();
+  renderer.render(scene, camera);
+}
+animate();
+
+window.addEventListener('resize', () => {
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+});
+</script>
+</body>
+</html>

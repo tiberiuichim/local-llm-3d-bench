@@ -1,0 +1,1022 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
+<script type="importmap">
+{
+  "imports": {
+    "three": "../../vendor/three/build/three.module.min.js",
+    "three/addons/": "../../vendor/three/examples/jsm/"
+  }
+}
+</script>
+
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Submarine Bridge — Abyssal Trench</title>
+<style>
+  html, body { margin:0; padding:0; width:100vw; height:100vh; overflow:hidden; background:#02070f; }
+  canvas { display:block; width:100vw; height:100vh; touch-action:none; }
+  #hud {
+    position:fixed; top:14px; left:16px; z-index:10; pointer-events:none;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    color:#ffcf7a; text-shadow:0 0 8px rgba(255,160,40,.55), 0 1px 3px #000;
+    letter-spacing:.14em; user-select:none;
+  }
+  #hud .title { font-size:clamp(13px,2.2vw,20px); font-weight:700; }
+  #hud .sub { font-size:clamp(10px,1.5vw,13px); color:#7dffc4; margin-top:4px; text-shadow:0 0 8px rgba(40,255,150,.5), 0 1px 3px #000; }
+  #hud .depth { font-size:clamp(10px,1.5vw,13px); color:#9fd4ff; margin-top:3px; }
+  #hint {
+    position:fixed; bottom:12px; right:16px; z-index:10; pointer-events:none;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size:11px; letter-spacing:.12em; color:rgba(180,220,255,.65);
+    text-shadow:0 1px 3px #000; user-select:none;
+  }
+</style>
+</head>
+<body>
+<div id="hud">
+  <div class="title">&#9679; ABYSSAL TRENCH &mdash; SUBMARINE BRIDGE</div>
+  <div class="sub">SONAR ACTIVE &nbsp;|&nbsp; VENTS DETECTED &nbsp;|&nbsp; LIFE SIGNS</div>
+  <div class="depth" id="hudDepth">DEPTH 3842 m &nbsp;|&nbsp; TEMP 2.1&deg;C &nbsp;|&nbsp; PRESSURE 384 ATM</div>
+</div>
+<div id="hint">DRAG TO LOOK &nbsp;&middot;&nbsp; SCROLL / PINCH TO ZOOM</div>
+
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+/* ============================================================
+   Helpers — deterministic RNG, procedural canvas textures
+   ============================================================ */
+function mulberry32(a) {
+  return function () {
+    a |= 0; a = (a + 0x6D2B79F5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+const rng = mulberry32(20261229);
+
+function makeCanvasTexture(w, h, draw, repeatX = 1, repeatY = 1) {
+  const c = document.createElement('canvas');
+  c.width = w; c.height = h;
+  const ctx = c.getContext('2d');
+  draw(ctx, w, h);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(repeatX, repeatY);
+  tex.anisotropy = 4;
+  return tex;
+}
+
+function ironTexture() {
+  return makeCanvasTexture(512, 512, (ctx, w, h) => {
+    ctx.fillStyle = '#2b2f34'; ctx.fillRect(0, 0, w, h);
+    const r = mulberry32(11);
+    for (let i = 0; i < 9000; i++) {
+      const g = 28 + Math.floor(r() * 40);
+      ctx.fillStyle = `rgba(${g},${g + 3},${g + 6},${0.25 + r() * 0.3})`;
+      ctx.fillRect(r() * w, r() * h, 2, 2);
+    }
+    // panel seams
+    ctx.strokeStyle = 'rgba(8,10,12,0.9)'; ctx.lineWidth = 4;
+    for (let i = 0; i <= 2; i++) {
+      ctx.beginPath(); ctx.moveTo(i * w / 2, 0); ctx.lineTo(i * w / 2, h); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(0, i * h / 2); ctx.lineTo(w, i * h / 2); ctx.stroke();
+    }
+    ctx.strokeStyle = 'rgba(150,160,170,0.25)'; ctx.lineWidth = 1;
+    for (let i = 0; i <= 2; i++) {
+      ctx.beginPath(); ctx.moveTo(i * w / 2 + 3, 0); ctx.lineTo(i * w / 2 + 3, h); ctx.stroke();
+    }
+    // rivets along seams
+    ctx.fillStyle = '#6a7278';
+    for (let gx = 0; gx <= 2; gx++) for (let gy = 0; gy <= 2; gy++) {
+      for (let k = 0; k < 5; k++) {
+        const x = gx * w / 2 + 14 + k * 9, y = gy * h / 2 + 14;
+        ctx.beginPath(); ctx.arc(x, y, 4, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = 'rgba(255,255,255,0.35)'; ctx.beginPath(); ctx.arc(x - 1, y - 1, 1.4, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = '#6a7278';
+      }
+    }
+    // scratches / rust streaks
+    for (let i = 0; i < 40; i++) {
+      ctx.strokeStyle = `rgba(${120 + r() * 80 | 0},${70 + r() * 40 | 0},30,${0.12 + r() * 0.2})`;
+      ctx.lineWidth = 1 + r() * 2;
+      const x = r() * w, y = r() * h;
+      ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x + (r() - 0.5) * 120, y + r() * 30); ctx.stroke();
+    }
+  }, 2, 2);
+}
+
+function brassTexture() {
+  return makeCanvasTexture(256, 256, (ctx, w, h) => {
+    const grad = ctx.createLinearGradient(0, 0, w, h);
+    grad.addColorStop(0, '#7a5a22'); grad.addColorStop(0.35, '#c9a44a');
+    grad.addColorStop(0.6, '#8f6d2c'); grad.addColorStop(1, '#e0bc60');
+    ctx.fillStyle = grad; ctx.fillRect(0, 0, w, h);
+    const r = mulberry32(23);
+    for (let i = 0; i < 260; i++) {
+      ctx.strokeStyle = `rgba(60,40,10,${0.08 + r() * 0.15})`;
+      ctx.lineWidth = 1;
+      const y = r() * h; ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y + (r() - 0.5) * 12); ctx.stroke();
+    }
+    for (let i = 0; i < 500; i++) {
+      ctx.fillStyle = `rgba(255,235,170,${0.08 + r() * 0.15})`;
+      ctx.fillRect(r() * w, r() * h, 2, 1);
+    }
+  }, 1, 1);
+}
+
+function floorTexture() {
+  return makeCanvasTexture(512, 512, (ctx, w, h) => {
+    ctx.fillStyle = '#23262a'; ctx.fillRect(0, 0, w, h);
+    const r = mulberry32(31);
+    for (let i = 0; i < 7000; i++) {
+      const g = 26 + Math.floor(r() * 30);
+      ctx.fillStyle = `rgba(${g},${g},${g + 3},0.4)`; ctx.fillRect(r() * w, r() * h, 2, 2);
+    }
+    ctx.strokeStyle = 'rgba(5,6,8,0.95)'; ctx.lineWidth = 5;
+    for (let i = 0; i <= 4; i++) {
+      ctx.beginPath(); ctx.moveTo(i * w / 4, 0); ctx.lineTo(i * w / 4, h); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(0, i * h / 4); ctx.lineTo(w, i * h / 4); ctx.stroke();
+    }
+    // grating slots
+    ctx.fillStyle = 'rgba(8,9,11,0.85)';
+    for (let gx = 0; gx < 4; gx++) for (let gy = 0; gy < 4; gy++)
+      for (let k = 0; k < 4; k++) ctx.fillRect(gx * w / 4 + 22, gy * h / 4 + 18 + k * 22, w / 4 - 44, 6);
+  }, 2, 2);
+}
+
+function gaugeTexture(label, unit, accent) {
+  return makeCanvasTexture(256, 256, (ctx, w, h) => {
+    ctx.clearRect(0, 0, w, h);
+    ctx.beginPath(); ctx.arc(128, 128, 124, 0, Math.PI * 2);
+    ctx.fillStyle = '#e8e0c8'; ctx.fill();
+    ctx.lineWidth = 6; ctx.strokeStyle = '#3a3324'; ctx.stroke();
+    ctx.beginPath(); ctx.arc(128, 128, 108, 0, Math.PI * 2);
+    ctx.strokeStyle = 'rgba(90,70,30,0.6)'; ctx.lineWidth = 2; ctx.stroke();
+    for (let i = 0; i < 24; i++) {
+      const a = Math.PI * 0.75 + i * (Math.PI * 1.5 / 23);
+      const r1 = i % 6 === 0 ? 84 : 94, r2 = 106;
+      ctx.strokeStyle = '#1c1a14'; ctx.lineWidth = i % 6 === 0 ? 4 : 2;
+      ctx.beginPath();
+      ctx.moveTo(128 + Math.cos(a) * r1, 128 + Math.sin(a) * r1);
+      ctx.lineTo(128 + Math.cos(a) * r2, 128 + Math.sin(a) * r2);
+      ctx.stroke();
+      if (i % 6 === 0) {
+        ctx.fillStyle = '#1c1a14'; ctx.font = 'bold 20px monospace'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        ctx.fillText(String(i / 6 * 10 | 0), 128 + Math.cos(a) * 70, 128 + Math.sin(a) * 70);
+      }
+    }
+    ctx.fillStyle = accent; ctx.font = 'bold 24px monospace'; ctx.textAlign = 'center';
+    ctx.fillText(label, 128, 82);
+    ctx.fillStyle = '#333'; ctx.font = '16px monospace'; ctx.fillText(unit, 128, 178);
+    ctx.beginPath(); ctx.arc(128, 128, 10, 0, Math.PI * 2); ctx.fillStyle = '#222'; ctx.fill();
+  }, 1, 1);
+}
+
+function ventTexture() {
+  return makeCanvasTexture(256, 256, (ctx, w, h) => {
+    ctx.fillStyle = '#17181a'; ctx.fillRect(0, 0, w, h);
+    const r = mulberry32(47);
+    for (let i = 0; i < 4000; i++) {
+      const g = 14 + Math.floor(r() * 28);
+      ctx.fillStyle = `rgba(${g},${g},${g + 2},0.5)`; ctx.fillRect(r() * w, r() * h, 2, 2);
+    }
+    for (let i = 0; i < 14; i++) {
+      ctx.strokeStyle = `rgba(255,${90 + r() * 70 | 0},20,${0.55 + r() * 0.4})`;
+      ctx.lineWidth = 2 + r() * 3; ctx.shadowColor = '#ff5500'; ctx.shadowBlur = 8;
+      let x = r() * w, y = h;
+      ctx.beginPath(); ctx.moveTo(x, y);
+      for (let k = 0; k < 6; k++) { x += (r() - 0.5) * 60; y -= 25 + r() * 30; ctx.lineTo(x, y); }
+      ctx.stroke();
+    }
+    ctx.shadowBlur = 0;
+  }, 1, 1);
+}
+
+function glowSpriteTexture() {
+  return makeCanvasTexture(64, 64, (ctx, w, h) => {
+    const g = ctx.createRadialGradient(32, 32, 0, 32, 32, 32);
+    g.addColorStop(0, 'rgba(255,255,255,1)');
+    g.addColorStop(0.35, 'rgba(255,255,255,0.55)');
+    g.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.fillStyle = g; ctx.fillRect(0, 0, w, h);
+  }, 1, 1);
+}
+
+// Dynamic radar canvas
+const radarCanvas = document.createElement('canvas');
+radarCanvas.width = 256; radarCanvas.height = 256;
+const radarCtx = radarCanvas.getContext('2d');
+const radarTex = new THREE.CanvasTexture(radarCanvas);
+radarTex.colorSpace = THREE.SRGBColorSpace;
+const radarBlips = [];
+{
+  const r = mulberry32(99);
+  for (let i = 0; i < 9; i++) radarBlips.push({ a: r() * Math.PI * 2, d: 0.35 + r() * 0.6, s: 2 + r() * 3 });
+}
+function drawRadar(t) {
+  const ctx = radarCtx, w = 256, cx = 128, cy = 128;
+  ctx.fillStyle = '#02130a'; ctx.fillRect(0, 0, w, w);
+  ctx.strokeStyle = 'rgba(40,255,140,0.85)'; ctx.lineWidth = 2;
+  for (const rad of [34, 68, 102]) { ctx.beginPath(); ctx.arc(cx, cy, rad, 0, Math.PI * 2); ctx.stroke(); }
+  ctx.beginPath(); ctx.moveTo(cx - 118, cy); ctx.lineTo(cx + 118, cy);
+  ctx.moveTo(cx, cy - 118); ctx.lineTo(cx, cy + 118); ctx.stroke();
+  // sweep wedge
+  const sweep = (t * 1.1) % (Math.PI * 2);
+  const grad = ctx.createConicGradient ? null : null;
+  ctx.fillStyle = 'rgba(40,255,140,0.16)';
+  ctx.beginPath(); ctx.moveTo(cx, cy);
+  ctx.arc(cx, cy, 118, sweep - 0.7, sweep); ctx.closePath(); ctx.fill();
+  ctx.strokeStyle = '#baffd9'; ctx.lineWidth = 3;
+  ctx.beginPath(); ctx.moveTo(cx, cy);
+  ctx.lineTo(cx + Math.cos(sweep) * 118, cy + Math.sin(sweep) * 118); ctx.stroke();
+  // blips fade after sweep passes
+  for (const b of radarBlips) {
+    let diff = (sweep - b.a) % (Math.PI * 2); if (diff < 0) diff += Math.PI * 2;
+    const alpha = Math.max(0, 1 - diff / 2.2) * 0.95;
+    if (alpha <= 0.02) continue;
+    ctx.fillStyle = `rgba(160,255,200,${alpha})`;
+    ctx.shadowColor = '#3f6'; ctx.shadowBlur = 10;
+    ctx.beginPath(); ctx.arc(cx + Math.cos(b.a) * b.d * 112, cy + Math.sin(b.a) * b.d * 112, b.s, 0, Math.PI * 2); ctx.fill();
+    ctx.shadowBlur = 0;
+  }
+  ctx.fillStyle = '#7dffc4'; ctx.font = 'bold 13px monospace'; ctx.textAlign = 'left';
+  ctx.fillText('SONAR', 8, 20);
+  radarTex.needsUpdate = true;
+}
+
+// Digital depth readout canvas
+const depthCanvas = document.createElement('canvas');
+depthCanvas.width = 256; depthCanvas.height = 80;
+const depthCtx = depthCanvas.getContext('2d');
+const depthTex = new THREE.CanvasTexture(depthCanvas);
+depthTex.colorSpace = THREE.SRGBColorSpace;
+function drawDepth(t) {
+  const ctx = depthCtx;
+  ctx.fillStyle = '#010a05'; ctx.fillRect(0, 0, 256, 80);
+  ctx.fillStyle = '#4dff9a'; ctx.font = 'bold 34px monospace'; ctx.textAlign = 'center';
+  ctx.shadowColor = '#3f6'; ctx.shadowBlur = 12;
+  ctx.fillText(String(3842 + Math.round(Math.sin(t * 0.35) * 6)), 128, 40);
+  ctx.font = '16px monospace'; ctx.shadowBlur = 0;
+  ctx.fillText('METERS  /  DEPTH', 128, 68);
+  depthTex.needsUpdate = true;
+}
+
+/* ============================================================
+   Renderer / scene / camera / controls
+   ============================================================ */
+const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.15;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x02080f);
+scene.fog = new THREE.FogExp2(0x04101f, 0.032);
+
+const camera = new THREE.PerspectiveCamera(55, window.innerWidth / window.innerHeight, 0.1, 200);
+camera.position.set(0.35, 1.75, 4.55);
+
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.target.set(0, 1.05, -5);
+controls.enableDamping = true;
+controls.dampingFactor = 0.06;
+controls.rotateSpeed = 0.6;
+controls.minDistance = 1.2;
+controls.maxDistance = 9;
+controls.minPolarAngle = 0.55;
+controls.maxPolarAngle = 1.68;
+controls.enablePan = true;
+controls.panSpeed = 0.5;
+controls.touches = { ONE: THREE.TOUCH.ROTATE, TWO: THREE.TOUCH.DOLLY_PAN };
+controls.update();
+
+window.addEventListener('resize', () => {
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+});
+
+/* ============================================================
+   Materials
+   ============================================================ */
+const ironTex = ironTexture();
+const brassTex = brassTexture();
+const floorTex = floorTexture();
+const glowTex = glowSpriteTexture();
+
+const MAT = {
+  iron: new THREE.MeshStandardMaterial({ map: ironTex, color: 0xb8bcc0, roughness: 0.78, metalness: 0.65 }),
+  ironDark: new THREE.MeshStandardMaterial({ map: ironTex, color: 0x6d737a, roughness: 0.85, metalness: 0.55 }),
+  steel: new THREE.MeshStandardMaterial({ color: 0x8b939c, roughness: 0.35, metalness: 0.9 }),
+  brass: new THREE.MeshStandardMaterial({ map: brassTex, color: 0xd8b45e, roughness: 0.32, metalness: 0.95 }),
+  brassDark: new THREE.MeshStandardMaterial({ map: brassTex, color: 0x9a7a34, roughness: 0.45, metalness: 0.9 }),
+  copper: new THREE.MeshStandardMaterial({ color: 0xb56a35, roughness: 0.35, metalness: 0.9 }),
+  floor: new THREE.MeshStandardMaterial({ map: floorTex, color: 0xb0b4b8, roughness: 0.85, metalness: 0.55 }),
+  black: new THREE.MeshStandardMaterial({ color: 0x111315, roughness: 0.6, metalness: 0.4 }),
+  redPaint: new THREE.MeshStandardMaterial({ color: 0x7a1d14, roughness: 0.55, metalness: 0.35 }),
+  glass: new THREE.MeshPhysicalMaterial({
+    color: 0x9fd8e8, transparent: true, opacity: 0.16, roughness: 0.05, metalness: 0,
+    side: THREE.DoubleSide, depthWrite: false, clearcoat: 1, clearcoatRoughness: 0.08
+  }),
+  rock: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1, metalness: 0.05 }),
+  rockDark: new THREE.MeshStandardMaterial({ color: 0x23262b, roughness: 1, metalness: 0.05 }),
+  ventRock: new THREE.MeshStandardMaterial({ map: ventTexture(), color: 0xcbb9a8, roughness: 0.95, metalness: 0.1 }),
+  ventGlow: new THREE.MeshStandardMaterial({ color: 0xff5a00, emissive: 0xff4400, emissiveIntensity: 2.2, roughness: 0.6 })
+};
+
+function mesh(geo, mat, x = 0, y = 0, z = 0, cast = true, receive = true) {
+  const m = new THREE.Mesh(geo, mat);
+  m.position.set(x, y, z);
+  m.castShadow = cast; m.receiveShadow = receive;
+  return m;
+}
+
+/* ============================================================
+   Lights
+   ============================================================ */
+scene.add(new THREE.HemisphereLight(0x2e4e6e, 0x1a120a, 0.55));
+
+const warmLamp = new THREE.PointLight(0xffb45e, 26, 11, 2);
+warmLamp.position.set(0, 3.25, 2.6);
+warmLamp.castShadow = true;
+warmLamp.shadow.mapSize.set(1024, 1024);
+warmLamp.shadow.bias = -0.004;
+scene.add(warmLamp);
+
+const redLight = new THREE.PointLight(0xff3522, 4.5, 5.5, 2);
+redLight.position.set(1.3, 1.25, 1.5); scene.add(redLight);
+
+const sonarLight = new THREE.PointLight(0x22ff88, 3.5, 5, 2);
+sonarLight.position.set(-1.3, 1.3, 1.4); scene.add(sonarLight);
+
+const moonLight = new THREE.DirectionalLight(0x6aaaff, 1.1);
+moonLight.position.set(5, 11, -9);
+moonLight.castShadow = true;
+moonLight.shadow.mapSize.set(1024, 1024);
+moonLight.shadow.camera.left = -18; moonLight.shadow.camera.right = 18;
+moonLight.shadow.camera.top = 18; moonLight.shadow.camera.bottom = -18;
+moonLight.shadow.camera.near = 1; moonLight.shadow.camera.far = 45;
+moonLight.shadow.bias = -0.002;
+scene.add(moonLight);
+
+const abyssLight = new THREE.PointLight(0x4488ff, 40, 34, 2);
+abyssLight.position.set(0, 5, -12); scene.add(abyssLight);
+
+/* ============================================================
+   Terrain height (shared by seafloor, rocks, vents)
+   ============================================================ */
+function terrainHeight(x, z) {
+  const d = Math.max(0, -z);
+  let y = -2.3 - d * 0.13 - Math.abs(x) * 0.045;
+  y += 1.15 * Math.sin(x * 0.32 + z * 0.21) * Math.cos(z * 0.27 + x * 0.11);
+  y += 0.55 * Math.sin(x * 0.85 + 1.7) * Math.cos(z * 0.72 + 0.6);
+  y += 0.22 * Math.sin(x * 2.3 + z * 1.9);
+  // main trench channel running along X near z = -16
+  y += -2.4 * Math.exp(-((z + 16) * (z + 16)) / (2 * 3.6 * 3.6));
+  // flanking ridge behind the channel
+  y += 1.7 * Math.exp(-((z + 23) * (z + 23)) / (2 * 3.0 * 3.0)) * (0.6 + 0.4 * Math.sin(x * 0.4));
+  return y;
+}
+
+/* ============================================================
+   BRIDGE INTERIOR
+   ============================================================ */
+const interior = new THREE.Group(); scene.add(interior);
+
+// Floor / ceiling / back / side walls
+const floor = mesh(new THREE.PlaneGeometry(6.8, 5.8), MAT.floor, 0, 0, 2.95, false, true);
+floor.rotation.x = -Math.PI / 2; interior.add(floor);
+
+const ceiling = mesh(new THREE.BoxGeometry(6.8, 0.22, 5.8), MAT.ironDark, 0, 3.95, 2.95);
+interior.add(ceiling);
+const backWall = mesh(new THREE.BoxGeometry(6.8, 3.9, 0.25), MAT.iron, 0, 1.95, 5.7);
+interior.add(backWall);
+for (const sx of [-1, 1]) {
+  const wall = mesh(new THREE.BoxGeometry(0.25, 3.9, 5.8), MAT.iron, sx * 3.35, 1.95, 2.95);
+  interior.add(wall);
+  // panel seams protruding
+  for (let i = 0; i < 3; i++) {
+    const p = mesh(new THREE.BoxGeometry(0.08, 3.4, 1.2), MAT.ironDark, sx * 3.2, 1.7, 1.5 + i * 1.7);
+    interior.add(p);
+  }
+  // pipes along wall
+  for (const [py, r, mat] of [[2.75, 0.07, MAT.copper], [1.05, 0.055, MAT.steel], [2.45, 0.045, MAT.brassDark]]) {
+    const pipe = mesh(new THREE.CylinderGeometry(r, r, 5.2, 12), mat, sx * 3.08, py, 2.95);
+    pipe.rotation.x = Math.PI / 2; interior.add(pipe);
+  }
+  // valve wheel
+  const wheel = new THREE.Group(); wheel.position.set(sx * 3.0, 1.9, 2.4);
+  const rim = mesh(new THREE.TorusGeometry(0.28, 0.04, 10, 28), MAT.redPaint, 0, 0, 0);
+  rim.rotation.y = Math.PI / 2; wheel.add(rim);
+  for (let i = 0; i < 3; i++) {
+    const spoke = mesh(new THREE.CylinderGeometry(0.025, 0.025, 0.52, 8), MAT.steel, 0, 0, 0);
+    spoke.rotation.z = (i * Math.PI) / 3; wheel.add(spoke);
+  }
+  const hub = mesh(new THREE.CylinderGeometry(0.07, 0.07, 0.12, 12), MAT.brass, 0, 0, 0);
+  hub.rotation.z = Math.PI / 2; wheel.add(hub);
+  interior.add(wheel);
+  // small side porthole (glowing deep water)
+  const port = mesh(new THREE.CylinderGeometry(0.34, 0.34, 0.08, 28), MAT.brass, sx * 3.18, 2.3, 4.3);
+  port.rotation.z = Math.PI / 2; interior.add(port);
+  const portGlass = new THREE.Mesh(
+    new THREE.CircleGeometry(0.27, 28),
+    new THREE.MeshBasicMaterial({ color: 0x1a5a8a })
+  );
+  portGlass.position.set(sx * 3.1, 2.3, 4.3); portGlass.rotation.y = -sx * Math.PI / 2;
+  interior.add(portGlass);
+}
+// ceiling beams
+for (const bz of [1.4, 2.9, 4.4]) {
+  const beam = mesh(new THREE.BoxGeometry(6.6, 0.18, 0.22), MAT.ironDark, 0, 3.78, bz);
+  interior.add(beam);
+}
+// hanging lamp
+{
+  const cord = mesh(new THREE.CylinderGeometry(0.015, 0.015, 0.55, 8), MAT.black, 0, 3.58, 2.6, false, false);
+  interior.add(cord);
+  const shade = mesh(new THREE.ConeGeometry(0.42, 0.3, 24, 1, true), MAT.brassDark, 0, 3.25, 2.6);
+  interior.add(shade);
+  const bulbMat = new THREE.MeshStandardMaterial({ color: 0xffd9a0, emissive: 0xffa832, emissiveIntensity: 3.2 });
+  const bulb = mesh(new THREE.SphereGeometry(0.1, 16, 12), bulbMat, 0, 3.12, 2.6, false, false);
+  bulb.name = 'lampBulb'; interior.add(bulb);
+  interior.userData.lampBulb = bulbMat;
+}
+
+// Bulkhead with circular hole (ExtrudeGeometry)
+{
+  const shape = new THREE.Shape();
+  shape.moveTo(-3.35, -0.3); shape.lineTo(3.35, -0.3);
+  shape.lineTo(3.35, 3.95); shape.lineTo(-3.35, 3.95); shape.closePath();
+  const hole = new THREE.Path();
+  hole.absarc(0, 1.6, 2.38, 0, Math.PI * 2, true);
+  shape.holes.push(hole);
+  const geo = new THREE.ExtrudeGeometry(shape, { depth: 0.28, bevelEnabled: false, curveSegments: 48 });
+  const bulk = new THREE.Mesh(geo, MAT.iron);
+  bulk.position.z = 0.05; bulk.castShadow = true; bulk.receiveShadow = true;
+  interior.add(bulk);
+  // bolt ring + rivets around the viewport
+  const boltRing = mesh(new THREE.TorusGeometry(2.44, 0.09, 12, 64), MAT.steel, 0, 1.6, 0.36);
+  interior.add(boltRing);
+  const rivetGeo = new THREE.SphereGeometry(0.045, 10, 8);
+  for (let i = 0; i < 40; i++) {
+    const a = (i / 40) * Math.PI * 2;
+    const rv = mesh(rivetGeo, MAT.brass, Math.cos(a) * 2.62, 1.6 + Math.sin(a) * 2.62, 0.38, false, false);
+    interior.add(rv);
+  }
+  // lower bulkhead shelf / trim
+  const trim = mesh(new THREE.BoxGeometry(6.5, 0.14, 0.34), MAT.brassDark, 0, 0.02, 0.3);
+  interior.add(trim);
+}
+
+// Dome glass + riveted frame rings + spokes
+const DOME = { x: 0, y: 1.6, z: -0.1, R: 2.3 };
+{
+  const glassGeo = new THREE.SphereGeometry(DOME.R, 48, 24, 0, Math.PI * 2, 0, Math.PI * 0.52);
+  glassGeo.rotateX(-Math.PI / 2);
+  const glass = new THREE.Mesh(glassGeo, MAT.glass);
+  glass.position.set(DOME.x, DOME.y, DOME.z);
+  glass.renderOrder = 20;
+  interior.add(glass);
+  // frame rings following dome profile
+  for (const a of [0.5, 1.05, 1.6, 2.15]) {
+    const zz = DOME.z - Math.sqrt(Math.max(0, DOME.R * DOME.R - a * a));
+    const ring = mesh(new THREE.TorusGeometry(a, 0.055, 12, 56), MAT.steel, DOME.x, DOME.y, zz);
+    interior.add(ring);
+  }
+  // radial spokes as tubes hugging the glass
+  for (let s = 0; s < 6; s++) {
+    const phi = (s / 6) * Math.PI * 2;
+    const pts = [];
+    for (let k = 0; k <= 12; k++) {
+      const t = 0.12 + (1.12 - 0.12) * (k / 12);
+      const rr = DOME.R - 0.09;
+      pts.push(new THREE.Vector3(
+        DOME.x + rr * Math.sin(t) * Math.cos(phi),
+        DOME.y + rr * Math.sin(t) * Math.sin(phi),
+        DOME.z - rr * Math.cos(t)
+      ));
+    }
+    const tube = mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts), 20, 0.045, 8), MAT.brassDark);
+    interior.add(tube);
+  }
+}
+
+/* ============================================================
+   CONTROL CONSOLE (curved, foreground)
+   ============================================================ */
+const CONSOLE = { cx: 0, cz: 3.0, r: 2.0 };
+const needles = [];
+const levers = [];
+function arcPos(angle, radius = CONSOLE.r, y = 0.99) {
+  return new THREE.Vector3(radius * Math.sin(angle), y, CONSOLE.cz + radius * Math.cos(angle));
+}
+function arcRotationY(angle) { return angle + Math.PI; } // face the camera / +radial
+
+{
+  const tStart = Math.PI - 1.15, tLen = 2.3;
+  const body = mesh(new THREE.CylinderGeometry(CONSOLE.r, CONSOLE.r + 0.05, 0.92, 48, 1, false, tStart, tLen),
+    MAT.ironDark, CONSOLE.cx, 0.46, CONSOLE.cz);
+  interior.add(body);
+  const top = mesh(new THREE.CylinderGeometry(CONSOLE.r + 0.08, CONSOLE.r + 0.08, 0.07, 48, 1, false, tStart, tLen),
+    MAT.brassDark, CONSOLE.cx, 0.96, CONSOLE.cz);
+  interior.add(top);
+  // copper pipe following the front arc
+  const pts = [];
+  for (let k = 0; k <= 20; k++) {
+    const a = tStart + (tLen * k) / 20;
+    pts.push(new THREE.Vector3((CONSOLE.r + 0.07) * Math.sin(a), 0.55, CONSOLE.cz + (CONSOLE.r + 0.07) * Math.cos(a)));
+  }
+  interior.add(mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts), 32, 0.035, 8), MAT.copper));
+  // glowing strip along the top edge
+  const stripMat = new THREE.MeshStandardMaterial({ color: 0xff8030, emissive: 0xff5510, emissiveIntensity: 1.6 });
+  const strip = mesh(new THREE.CylinderGeometry(CONSOLE.r + 0.09, CONSOLE.r + 0.09, 0.025, 48, 1, false, tStart, tLen),
+    stripMat, CONSOLE.cx, 1.0, CONSOLE.cz, false, false);
+  interior.add(strip);
+}
+
+// --- Radar screen (left) ---
+{
+  const g = new THREE.Group();
+  const pos = arcPos(Math.PI + 0.72); g.position.copy(pos);
+  g.rotation.set(-0.38, arcRotationY(Math.PI + 0.72), 0);
+  const housing = mesh(new THREE.BoxGeometry(0.96, 0.62, 0.1), MAT.ironDark, 0, 0, 0);
+  const bezel = mesh(new THREE.BoxGeometry(0.86, 0.52, 0.03), MAT.brass, 0, 0, 0.055, false, false);
+  const screen = new THREE.Mesh(new THREE.PlaneGeometry(0.8, 0.46),
+    new THREE.MeshBasicMaterial({ map: radarTex, toneMapped: false }));
+  screen.position.z = 0.075;
+  g.add(housing, bezel, screen);
+  interior.add(g);
+}
+
+// --- Analog gauges ---
+function createGauge(label, unit, accent, angle, radius = 0.19, phase = 0) {
+  const g = new THREE.Group();
+  const pos = arcPos(angle, CONSOLE.r + 0.05, 1.04); g.position.copy(pos);
+  g.rotation.set(-0.55, arcRotationY(angle), 0);
+  const rim = mesh(new THREE.CylinderGeometry(radius, radius, 0.06, 32), MAT.brass, 0, 0, 0);
+  rim.rotation.x = Math.PI / 2; g.add(rim);
+  const face = new THREE.Mesh(new THREE.CircleGeometry(radius * 0.85, 32),
+    new THREE.MeshStandardMaterial({ map: gaugeTexture(label, unit, accent), roughness: 0.4, metalness: 0.1 }));
+  face.position.z = 0.032; g.add(face);
+  const needleGeo = new THREE.BoxGeometry(0.018, radius * 0.72, 0.012);
+  needleGeo.translate(0, radius * 0.32, 0);
+  const needle = new THREE.Mesh(needleGeo, new THREE.MeshBasicMaterial({ color: 0xcc2222 }));
+  needle.position.z = 0.045; needle.rotation.z = -0.9 + phase; g.add(needle);
+  needles.push({ mesh: needle, phase });
+  const cap = mesh(new THREE.SphereGeometry(0.025, 12, 8), MAT.steel, 0, 0, 0.05, false, false);
+  g.add(cap);
+  interior.add(g);
+  return g;
+}
+createGauge('DEPTH', 'METERS', '#b03020', Math.PI - 0.52, 0.21, 0.3);
+createGauge('PRESS', 'ATM', '#203a9a', Math.PI - 0.85, 0.17, -0.4);
+createGauge('SONAR', 'M/S', '#1a6a2a', Math.PI + 0.38, 0.15, 0.8);
+createGauge('TEMP', 'C', '#7a4a00', Math.PI - 0.18, 0.14, 0.1);
+
+// --- Digital depth readout ---
+{
+  const g = new THREE.Group();
+  const pos = arcPos(Math.PI - 0.38); g.position.copy(pos);
+  g.rotation.set(-0.45, arcRotationY(Math.PI - 0.38), 0);
+  g.add(mesh(new THREE.BoxGeometry(0.72, 0.28, 0.07), MAT.ironDark, 0, 0, 0));
+  const scr = new THREE.Mesh(new THREE.PlaneGeometry(0.64, 0.2),
+    new THREE.MeshBasicMaterial({ map: depthTex, toneMapped: false }));
+  scr.position.z = 0.04; g.add(scr);
+  interior.add(g);
+}
+
+// --- Brass throttle levers ---
+function createThrottle(angle, side, knobColor) {
+  const g = new THREE.Group();
+  g.position.copy(arcPos(angle, CONSOLE.r + 0.02, 1.0));
+  g.rotation.y = arcRotationY(angle);
+  const base = mesh(new THREE.CylinderGeometry(0.1, 0.12, 0.07, 20), MAT.brass, 0, 0.03, 0);
+  const slot = mesh(new THREE.BoxGeometry(0.05, 0.03, 0.2), MAT.black, 0, 0.08, 0);
+  g.add(base, slot);
+  const lever = new THREE.Group(); lever.position.y = 0.07;
+  const rod = mesh(new THREE.CylinderGeometry(0.024, 0.024, 0.52, 10), MAT.steel, 0, 0.26, 0);
+  const knobMat = new THREE.MeshStandardMaterial({ color: knobColor, roughness: 0.35, metalness: 0.6, emissive: knobColor, emissiveIntensity: 0.25 });
+  const knob = mesh(new THREE.SphereGeometry(0.065, 16, 12), knobMat, 0, 0.56, 0);
+  const grip = mesh(new THREE.CylinderGeometry(0.045, 0.045, 0.12, 12), knobMat, 0, 0.47, 0);
+  lever.add(rod, knob, grip);
+  lever.rotation.set(-0.22, 0, side * 0.32);
+  g.add(lever);
+  levers.push({ group: lever, side, phase: rng() * Math.PI * 2 });
+  interior.add(g);
+}
+createThrottle(Math.PI + 0.18, -1, 0xcc2222);
+createThrottle(Math.PI - 0.02, 1, 0x22aa44);
+
+// --- Switch panel ---
+{
+  const g = new THREE.Group();
+  const pos = arcPos(Math.PI + 0.48); g.position.copy(pos);
+  g.rotation.set(-0.42, arcRotationY(Math.PI + 0.48), 0);
+  g.add(mesh(new THREE.BoxGeometry(0.72, 0.46, 0.08), MAT.ironDark, 0, 0, 0));
+  for (let i = 0; i < 6; i++) {
+    const x = -0.27 + (i % 3) * 0.27, y = 0.11 - Math.floor(i / 3) * 0.22;
+    const sw = mesh(new THREE.CylinderGeometry(0.022, 0.022, 0.09, 8), MAT.steel, x, y, 0.06, false, false);
+    sw.rotation.x = Math.PI / 2 + (i % 2 ? 0.5 : -0.5); g.add(sw);
+    const lampMat = new THREE.MeshStandardMaterial({
+      color: i % 2 ? 0xff3333 : 0x33ff66, emissive: i % 2 ? 0xff2211 : 0x22dd55, emissiveIntensity: 1.8
+    });
+    const lamp = mesh(new THREE.SphereGeometry(0.028, 10, 8), lampMat, x + 0.09, y, 0.045, false, false);
+    g.add(lamp);
+  }
+  interior.add(g);
+}
+
+// --- Small dials / lamp dots scattered on console top ---
+for (let i = 0; i < 10; i++) {
+  const a = Math.PI - 1.0 + i * (2.0 / 9);
+  const p = arcPos(a, CONSOLE.r + 0.02, 1.0);
+  const dial = mesh(new THREE.CylinderGeometry(0.05, 0.05, 0.05, 16), i % 3 === 0 ? MAT.brass : MAT.steel, p.x, p.y + 0.03, p.z, false, false);
+  interior.add(dial);
+}
+// side chairs (partially visible at frame edges)
+for (const sx of [-1, 1]) {
+  const chair = new THREE.Group(); chair.position.set(sx * 2.45, 0, 4.35); chair.rotation.y = -sx * 0.5;
+  const seat = mesh(new THREE.BoxGeometry(0.66, 0.08, 0.6), MAT.redPaint, 0, 0.55, 0);
+  const back = mesh(new THREE.BoxGeometry(0.66, 0.7, 0.08), MAT.redPaint, 0, 1.05, 0.28);
+  chair.add(seat, back);
+  for (const [lx, lz] of [[-0.27, -0.24], [0.27, -0.24], [-0.27, 0.24], [0.27, 0.24]])
+    chair.add(mesh(new THREE.CylinderGeometry(0.03, 0.03, 0.55, 8), MAT.steel, lx, 0.27, lz));
+  interior.add(chair);
+}
+
+/* ============================================================
+   EXTERIOR — volcanic seafloor trench
+   ============================================================ */
+{
+  const geo = new THREE.PlaneGeometry(90, 90, 96, 96);
+  geo.rotateX(-Math.PI / 2);
+  const posAttr = geo.attributes.position;
+  const colors = new Float32Array(posAttr.count * 3);
+  const ventSpots = [[-6, -14], [4.5, -18], [9.5, -10.5], [-11, -21]];
+  for (let i = 0; i < posAttr.count; i++) {
+    const x = posAttr.getX(i), z = posAttr.getZ(i) - 14; // shift trench forward of dome
+    const y = terrainHeight(x, z);
+    posAttr.setXYZ(i, x, y, z);
+    // vertex colour: dark basalt, slightly lighter on ridges, orange near vents
+    const shade = 0.06 + 0.05 * (y + 6) / 6 + rng() * 0.03;
+    let r = shade * 1.05, g = shade * 1.1, b = shade * 1.35;
+    let dMin = 1e9;
+    for (const [vx, vz] of ventSpots) dMin = Math.min(dMin, Math.hypot(x - vx, z - vz));
+    if (dMin < 4.5) {
+      const f = (1 - dMin / 4.5) * 0.55;
+      r += f * 0.75; g += f * 0.28; b += f * 0.05;
+    }
+    colors[i * 3] = Math.min(1, r); colors[i * 3 + 1] = Math.min(1, g); colors[i * 3 + 2] = Math.min(1, b);
+  }
+  geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  geo.computeVertexNormals();
+  const seafloor = new THREE.Mesh(geo, MAT.rock);
+  seafloor.receiveShadow = true; seafloor.castShadow = false;
+  scene.add(seafloor);
+}
+
+// Scattered volcanic rocks (instanced)
+{
+  const rockGeo = new THREE.DodecahedronGeometry(1, 0);
+  const rocks = new THREE.InstancedMesh(rockGeo, MAT.rockDark, 90);
+  const dummy = new THREE.Object3D();
+  const r = mulberry32(555);
+  for (let i = 0; i < 90; i++) {
+    const x = (r() - 0.5) * 42, z = -6 - r() * 30;
+    const s = 0.3 + r() * r() * 1.9;
+    dummy.position.set(x, terrainHeight(x, z) + s * 0.25, z);
+    dummy.rotation.set(r() * Math.PI, r() * Math.PI, r() * Math.PI);
+    dummy.scale.set(s * (0.7 + r() * 0.7), s * (0.5 + r() * 0.6), s * (0.7 + r() * 0.7));
+    dummy.updateMatrix();
+    rocks.setMatrixAt(i, dummy.matrix);
+  }
+  rocks.castShadow = true; rocks.receiveShadow = true;
+  scene.add(rocks);
+}
+
+/* ============================================================
+   Hydrothermal vent chimneys + rising plumes
+   ============================================================ */
+const plumes = [];
+const ventGlows = [];
+function createPlume(x, baseY, z, colorHex, count, size, spread) {
+  const positions = new Float32Array(count * 3);
+  const base = [];
+  const speeds = [];
+  const r = mulberry32((x * 13 + z * 7 + 31) | 0);
+  for (let i = 0; i < count; i++) {
+    const bx = x + (r() - 0.5) * spread, bz = z + (r() - 0.5) * spread;
+    const by = baseY + r() * 4.2;
+    base.push({ x: bx, y: by, z: bz, phase: r() * Math.PI * 2 });
+    speeds.push(0.35 + r() * 0.7);
+    positions[i * 3] = bx; positions[i * 3 + 1] = by; positions[i * 3 + 2] = bz;
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  const mat = new THREE.PointsMaterial({
+    map: glowTex, color: colorHex, size, transparent: true, opacity: 0.85,
+    depthWrite: false, blending: THREE.AdditiveBlending, sizeAttenuation: true
+  });
+  const points = new THREE.Points(geo, mat);
+  points.renderOrder = 5;
+  scene.add(points);
+  plumes.push({ points, base, speeds, baseY, count });
+}
+function createVent(x, z, height, big) {
+  const gy = terrainHeight(x, z);
+  const group = new THREE.Group(); group.position.set(x, gy, z);
+  // main tapered chimney with noisy silhouette
+  const geo = new THREE.CylinderGeometry(0.34, 0.85, height, 9, 4);
+  const pa = geo.attributes.position;
+  const r = mulberry32((x * 17 + z * 5) | 0);
+  for (let i = 0; i < pa.count; i++) {
+    const vx = pa.getX(i), vy = pa.getY(i), vz = pa.getZ(i);
+    const f = 1 + 0.22 * Math.sin(Math.atan2(vz, vx) * 3 + vy * 1.4) + (r() - 0.5) * 0.12;
+    pa.setXYZ(i, vx * f, vy, vz * f);
+  }
+  geo.computeVertexNormals();
+  const chimney = mesh(geo, MAT.ventRock, 0, height / 2 - 0.3, 0);
+  group.add(chimney);
+  // leaning secondary cone
+  const side = mesh(new THREE.ConeGeometry(0.5, height * 0.55, 8), MAT.ventRock, 0.8, height * 0.22, 0.25);
+  side.rotation.z = -0.35; group.add(side);
+  // glowing rim + pool
+  const rimMat = MAT.ventGlow.clone();
+  const rim = mesh(new THREE.TorusGeometry(0.34, 0.07, 10, 24), rimMat, 0, height - 0.3, 0, false, false);
+  rim.rotation.x = Math.PI / 2; group.add(rim);
+  ventGlows.push(rimMat);
+  const pool = new THREE.Mesh(new THREE.CircleGeometry(0.3, 20),
+    new THREE.MeshBasicMaterial({ color: 0xff8800, toneMapped: false }));
+  pool.rotation.x = -Math.PI / 2; pool.position.y = height - 0.33; group.add(pool);
+  scene.add(group);
+  const topY = gy + height - 0.3;
+  createPlume(x, topY, z, 0xff7722, big ? 110 : 80, 0.42, 0.6);
+  createPlume(x, topY, z, 0x66ddee, big ? 60 : 40, 0.22, 0.4); // rising bubbles
+  const light = new THREE.PointLight(0xff6622, big ? 22 : 12, 11, 2);
+  light.position.set(x, topY + 0.5, z); scene.add(light);
+  ventGlows.push({ isLight: true, light });
+}
+createVent(-6, -14, 3.2, true);
+createVent(4.5, -18, 2.6, false);
+createVent(9.5, -10.5, 2.1, false);
+createVent(-11, -21, 3.6, true);
+
+// God-ray cones (faint)
+for (const [gx, gz, tilt] of [[-5, -13, 0.28], [4, -18, -0.22]]) {
+  const cone = new THREE.Mesh(
+    new THREE.ConeGeometry(2.2, 13, 16, 1, true),
+    new THREE.MeshBasicMaterial({ color: 0x3a7ab8, transparent: true, opacity: 0.045, depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending })
+  );
+  cone.position.set(gx, 2.5, gz); cone.rotation.z = tilt;
+  scene.add(cone);
+}
+
+/* ============================================================
+   Bioluminescent creatures
+   ============================================================ */
+// --- Jellyfish ---
+const jellies = [];
+function createJellyfish(x, y, z, colorHex, scale) {
+  const group = new THREE.Group(); group.position.set(x, y, z); group.scale.setScalar(scale);
+  const mat = new THREE.MeshPhysicalMaterial({
+    color: colorHex, emissive: colorHex, emissiveIntensity: 0.75,
+    transparent: true, opacity: 0.42, roughness: 0.15, metalness: 0,
+    side: THREE.DoubleSide, depthWrite: false, clearcoat: 1
+  });
+  const bellGeo = new THREE.SphereGeometry(1, 32, 16, 0, Math.PI * 2, 0, Math.PI * 0.52);
+  const bell = new THREE.Mesh(bellGeo, mat); bell.scale.set(1, 0.82, 1); bell.renderOrder = 8;
+  group.add(bell);
+  const innerMat = mat.clone(); innerMat.opacity = 0.3; innerMat.emissiveIntensity = 1.2;
+  const inner = new THREE.Mesh(new THREE.SphereGeometry(0.62, 24, 12, 0, Math.PI * 2, 0, Math.PI * 0.55), innerMat);
+  inner.scale.set(1, 0.7, 1); inner.position.y = -0.08; inner.renderOrder = 8; group.add(inner);
+  // oral arm (central hanging tube)
+  const armPts = [new THREE.Vector3(0, -0.1, 0), new THREE.Vector3(0.08, -0.9, 0.05), new THREE.Vector3(-0.1, -1.8, -0.05), new THREE.Vector3(0.06, -2.6, 0)];
+  const arm = new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(armPts), 12, 0.09, 8),
+    new THREE.MeshStandardMaterial({ color: colorHex, emissive: colorHex, emissiveIntensity: 0.9, transparent: true, opacity: 0.55, roughness: 0.4 }));
+  group.add(arm);
+  // trailing tentacles (pivot at rim, swing in animation)
+  const tentacles = [];
+  for (let i = 0; i < 10; i++) {
+    const a = (i / 10) * Math.PI * 2 + 0.2;
+    const len = 2.2 + (i % 3) * 0.5;
+    const pts = [new THREE.Vector3(0, 0, 0), new THREE.Vector3(0.05, -len * 0.45, 0.02), new THREE.Vector3(-0.07, -len * 0.8, -0.03), new THREE.Vector3(0.04, -len, 0.02)];
+    const tGeo = new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts), 10, 0.028, 6);
+    const tMat = new THREE.MeshStandardMaterial({ color: colorHex, emissive: colorHex, emissiveIntensity: 1.1, transparent: true, opacity: 0.7, roughness: 0.4 });
+    const tMesh = new THREE.Mesh(tGeo, tMat);
+    tMesh.position.set(Math.cos(a) * 0.88, -0.05, Math.sin(a) * 0.88);
+    group.add(tMesh);
+    tentacles.push({ mesh: tMesh, phase: a * 1.7, base: Math.cos(a), side: Math.sin(a) });
+  }
+  scene.add(group);
+  jellies.push({ group, bell, mat, tentacles, base: new THREE.Vector3(x, y, z), phase: rng() * Math.PI * 2, scale });
+}
+createJellyfish(-4.2, 0.4, -8.5, 0xff7ad9, 0.62);
+createJellyfish(3.6, 1.4, -11.5, 0x66ffe0, 0.85);
+createJellyfish(-1.8, -0.8, -13.5, 0x7ab8ff, 0.55);
+createJellyfish(6.8, -0.4, -7.5, 0xffb066, 0.45);
+createJellyfish(-7.5, 1.0, -16, 0xc07aff, 0.95);
+
+// --- Anglerfish ---
+const angler = {};
+{
+  const g = new THREE.Group(); g.position.set(-3.4, -0.2, -9.2);
+  const bodyMat = new THREE.MeshStandardMaterial({ color: 0x1a1f26, roughness: 0.55, metalness: 0.35 });
+  const body = mesh(new THREE.SphereGeometry(0.62, 28, 20), bodyMat, 0, 0, 0); body.scale.set(0.85, 0.8, 1.6); g.add(body);
+  const head = mesh(new THREE.SphereGeometry(0.5, 24, 18), bodyMat, 0, -0.05, 0.85); head.scale.set(1, 0.85, 1.1); g.add(head);
+  // glowing eyes
+  for (const sx of [-1, 1]) {
+    const eye = mesh(new THREE.SphereGeometry(0.09, 14, 10),
+      new THREE.MeshStandardMaterial({ color: 0xffffaa, emissive: 0xffe822, emissiveIntensity: 2.6 }), sx * 0.27, 0.16, 1.28, false, false);
+    g.add(eye);
+  }
+  // mouth teeth
+  const toothMat = new THREE.MeshStandardMaterial({ color: 0xf2ead2, roughness: 0.3, emissive: 0x222222 });
+  for (let i = 0; i < 6; i++) {
+    const x = -0.32 + i * 0.13;
+    const up = mesh(new THREE.ConeGeometry(0.028, 0.14, 8), toothMat, x, -0.38, 1.32, false, false);
+    up.rotation.x = Math.PI; g.add(up);
+    const down = mesh(new THREE.ConeGeometry(0.028, 0.12, 8), toothMat, x + 0.06, -0.28, 1.36, false, false);
+    g.add(down);
+  }
+  // lure: stalk + glowing bulb
+  const lureCurve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(0, 0.38, 0.9), new THREE.Vector3(0, 0.95, 1.05),
+    new THREE.Vector3(0.08, 1.25, 1.25), new THREE.Vector3(0.1, 1.35, 1.45)
+  ]);
+  g.add(mesh(new THREE.TubeGeometry(lureCurve, 12, 0.028, 8), bodyMat, 0, 0, 0, false, false));
+  const bulbMat = new THREE.MeshStandardMaterial({ color: 0x99ffee, emissive: 0x55ffcc, emissiveIntensity: 3.4 });
+  const bulb = mesh(new THREE.SphereGeometry(0.16, 18, 14), bulbMat, 0.1, 1.35, 1.48, false, false);
+  g.add(bulb);
+  const lureLight = new THREE.PointLight(0x55ffcc, 4, 5, 2);
+  lureLight.position.set(0.1, 1.35, 1.48); g.add(lureLight);
+  // tail (sways)
+  const tail = new THREE.Group(); tail.position.set(0, 0, -0.9);
+  const tailFin = mesh(new THREE.ConeGeometry(0.48, 1.05, 8), bodyMat, 0, 0, -0.5, false, false);
+  tailFin.rotation.x = -Math.PI / 2; tailFin.scale.set(0.18, 1, 1);
+  tail.add(tailFin); g.add(tail);
+  // dorsal + pectoral fins
+  const dorsal = mesh(new THREE.ConeGeometry(0.28, 0.6, 8), bodyMat, 0, 0.55, -0.25, false, false);
+  dorsal.scale.set(0.15, 1, 1); g.add(dorsal);
+  for (const sx of [-1, 1]) {
+    const fin = mesh(new THREE.ConeGeometry(0.26, 0.6, 8), bodyMat, sx * 0.6, -0.15, 0.15, false, false);
+    fin.rotation.z = sx * 1.2; fin.scale.set(0.15, 1, 1); g.add(fin);
+  }
+  scene.add(g);
+  Object.assign(angler, { group: g, tail, bulbMat, lureLight, base: g.position.clone(), phase: 1.3 });
+}
+
+// --- Marine snow + glowing plankton ---
+const snow = (() => {
+  const count = 1300;
+  const positions = new Float32Array(count * 3);
+  const speeds = new Float32Array(count);
+  const r = mulberry32(777);
+  for (let i = 0; i < count; i++) {
+    positions[i * 3] = (r() - 0.5) * 34;
+    positions[i * 3 + 1] = -5 + r() * 12;
+    positions[i * 3 + 2] = 2 - r() * 30;
+    speeds[i] = 0.06 + r() * 0.16;
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  const points = new THREE.Points(geo, new THREE.PointsMaterial({
+    map: glowTex, color: 0xcfe6ff, size: 0.06, transparent: true, opacity: 0.75,
+    depthWrite: false, sizeAttenuation: true
+  }));
+  scene.add(points);
+  return { points, speeds, count };
+})();
+const plankton = (() => {
+  const count = 220;
+  const positions = new Float32Array(count * 3);
+  const r = mulberry32(888);
+  for (let i = 0; i < count; i++) {
+    positions[i * 3] = (r() - 0.5) * 30;
+    positions[i * 3 + 1] = -4 + r() * 9;
+    positions[i * 3 + 2] = -4 - r() * 22;
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  const points = new THREE.Points(geo, new THREE.PointsMaterial({
+    map: glowTex, color: 0x66ffcc, size: 0.13, transparent: true, opacity: 0.8,
+    depthWrite: false, blending: THREE.AdditiveBlending, sizeAttenuation: true
+  }));
+  scene.add(points);
+  return points;
+})();
+
+/* ============================================================
+   Animation
+   ============================================================ */
+const clock = new THREE.Clock();
+const hudDepth = document.getElementById('hudDepth');
+let depthTimer = 0;
+
+function animate() {
+  requestAnimationFrame(animate);
+  const dt = Math.min(clock.getDelta(), 0.05);
+  const t = clock.elapsedTime;
+
+  controls.update();
+
+  // sonar radar + depth readout
+  drawRadar(t);
+  depthTimer += dt;
+  if (depthTimer > 0.3) {
+    depthTimer = 0;
+    drawDepth(t);
+    hudDepth.textContent = `DEPTH ${3842 + Math.round(Math.sin(t * 0.35) * 6)} m  |  TEMP 2.1°C  |  PRESSURE 384 ATM`;
+  }
+
+  // gauges drift + throttles breathe
+  for (const n of needles) n.mesh.rotation.z = -0.9 + n.phase + Math.sin(t * 0.7 + n.phase * 3) * 0.18;
+  for (const lv of levers) lv.group.rotation.z = lv.side * 0.32 + Math.sin(t * 0.5 + lv.phase) * 0.06;
+
+  // lamp flicker (subtle)
+  if (interior.userData.lampBulb) interior.userData.lampBulb.emissiveIntensity = 3.1 + Math.sin(t * 13) * 0.08 + Math.sin(t * 3.1) * 0.12;
+  warmLamp.intensity = 26 + Math.sin(t * 3.1) * 0.7;
+
+  // vent plumes rise + shimmer
+  for (const p of plumes) {
+    const arr = p.points.geometry.attributes.position;
+    for (let i = 0; i < p.count; i++) {
+      const b = p.base[i];
+      let y = arr.getY(i) + p.speeds[i] * dt;
+      if (y > p.baseY + 4.4) y = p.baseY + 0.05;
+      arr.setXYZ(i,
+        b.x + Math.sin(t * 1.8 + b.phase) * 0.28 + (y - p.baseY) * 0.05,
+        y,
+        b.z + Math.cos(t * 1.5 + b.phase) * 0.28);
+    }
+    arr.needsUpdate = true;
+    p.points.material.opacity = 0.7 + Math.sin(t * 2.2 + p.baseY) * 0.15;
+  }
+  for (const v of ventGlows) {
+    if (v.isLight) v.light.intensity = (v.light.distance > 13 ? 22 : 12) * (0.85 + Math.sin(t * 2.6 + v.light.position.x) * 0.2);
+    else v.emissiveIntensity = 2.0 + Math.sin(t * 2.6) * 0.5;
+  }
+
+  // jellyfish pulse / drift / tentacle sway
+  for (const j of jellies) {
+    j.group.position.set(
+      j.base.x + Math.sin(t * 0.28 + j.phase) * 0.7,
+      j.base.y + Math.sin(t * 0.5 + j.phase) * 0.45,
+      j.base.z + Math.cos(t * 0.2 + j.phase) * 0.4
+    );
+    const pulse = 1 + 0.13 * Math.sin(t * 2.3 + j.phase);
+    j.bell.scale.set(j.scale * pulse, j.scale * 0.82 * (1.06 - 0.12 * Math.sin(t * 2.3 + j.phase)), j.scale * pulse);
+    j.mat.emissiveIntensity = 0.65 + 0.45 * Math.max(0, Math.sin(t * 2.3 + j.phase));
+    for (const tn of j.tentacles) {
+      tn.mesh.rotation.x = Math.sin(t * 1.4 + tn.phase) * 0.12;
+      tn.mesh.rotation.z = Math.cos(t * 1.2 + tn.phase) * 0.12;
+    }
+  }
+
+  // anglerfish swim
+  if (angler.group) {
+    angler.group.position.set(
+      angler.base.x + Math.sin(t * 0.32 + angler.phase) * 0.9,
+      angler.base.y + Math.sin(t * 0.55 + angler.phase) * 0.35,
+      angler.base.z + Math.sin(t * 0.22 + angler.phase) * 0.5
+    );
+    angler.group.rotation.y = Math.sin(t * 0.4 + angler.phase) * 0.35;
+    angler.group.rotation.z = Math.sin(t * 0.8 + angler.phase) * 0.04;
+    angler.tail.rotation.y = Math.sin(t * 3.1) * 0.28;
+    angler.bulbMat.emissiveIntensity = 3.2 + Math.sin(t * 2.4) * 1.1;
+    angler.lureLight.intensity = 4 + Math.sin(t * 2.4) * 1.4;
+  }
+
+  // marine snow drifts down / sideways
+  {
+    const arr = snow.points.geometry.attributes.position;
+    for (let i = 0; i < snow.count; i++) {
+      let y = arr.getY(i) - snow.speeds[i] * dt;
+      if (y < -5.5) y = 6.5;
+      arr.setX(i, arr.getX(i) + Math.sin(t * 0.4 + i) * 0.0015);
+      arr.setY(i, y);
+    }
+    arr.needsUpdate = true;
+  }
+  plankton.rotation.y = Math.sin(t * 0.05) * 0.01;
+  plankton.position.y = Math.sin(t * 0.3) * 0.15;
+
+  renderer.render(scene, camera);
+}
+drawDepth(0);
+animate();
+</script>
+</body>
+</html>

@@ -1,0 +1,409 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>Local vs Cloud LLM — 3D Visual Quality Benchmark</title>
+  <style>
+    :root {
+      --bg: #0d1117;
+      --panel: #161b22;
+      --panel2: #1c222b;
+      --border: #30363d;
+      --text: #e6edf3;
+      --muted: #8b949e;
+      --accent: #58a6ff;
+      --green: #3fb950;
+      --gold: #f0b429;
+      --purple: #bc8cff;
+    }
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+      line-height: 1.45;
+      padding-bottom: 56px;
+    }
+    .topbar {
+      position: sticky; top: 0; z-index: 20;
+      background: rgba(13, 17, 23, 0.92);
+      backdrop-filter: blur(10px);
+      border-bottom: 1px solid var(--border);
+      padding: 12px 16px;
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px;
+    }
+    .brand-wrap { display: flex; flex-direction: column; gap: 2px; }
+    .brand { font-weight: 800; font-size: 1.05rem; letter-spacing: -0.01em; }
+    .sub-hw { font-size: 0.74rem; color: var(--muted); }
+    .nav { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .btn {
+      background: var(--panel2); color: var(--text); border: 1px solid var(--border);
+      padding: 7px 12px; border-radius: 9px; font-size: 0.82rem; font-weight: 600;
+      cursor: pointer; text-decoration: none; display: inline-flex; align-items: center; gap: 6px;
+      min-height: 34px;
+    }
+    .btn:hover:not(:disabled) { border-color: var(--accent); }
+    .btn.primary { background: #1f6feb; border-color: #388bfd; color: #fff; }
+    .btn.active-tab { background: rgba(88,166,255,.16); border-color: var(--accent); color: #a5d6ff; }
+    .btn.sm { padding: 5px 10px; font-size: 0.77rem; min-height: 30px; }
+    select.btn { appearance: auto; }
+
+    .wrap { max-width: 1400px; margin: 0 auto; padding: 14px 16px; }
+
+    .filters {
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+      gap: 10px; margin-bottom: 12px;
+    }
+    .tabs { display: flex; flex-wrap: wrap; gap: 6px; }
+
+    .prompt-box {
+      background: var(--panel); border: 1px solid var(--border); border-radius: 10px;
+      padding: 12px 14px; margin-bottom: 14px; font-size: 0.82rem; color: #c9d1d9;
+      display: none; white-space: pre-wrap;
+    }
+    .prompt-box.open { display: block; }
+    .prompt-title { font-weight: 700; color: var(--text); margin-bottom: 6px; }
+
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(min(100%, 370px), 1fr));
+      gap: 14px;
+    }
+    .card {
+      background: var(--panel); border: 1px solid var(--border); border-radius: 12px;
+      overflow: hidden; display: flex; flex-direction: column;
+    }
+    .thumb-wrap {
+      position: relative; width: 100%; aspect-ratio: 16 / 9; background: #05070a;
+      overflow: hidden; cursor: zoom-in;
+    }
+    .thumb-wrap img { width: 100%; height: 100%; object-fit: cover; display: block; }
+    .status-badge {
+      position: absolute; top: 8px; left: 8px; padding: 3px 8px; border-radius: 999px;
+      font-size: 0.71rem; font-weight: 700; backdrop-filter: blur(6px);
+    }
+    .st-local { background: rgba(22, 60, 32, .86); color: #7ee787; border: 1px solid rgba(63,185,80,.5); }
+    .st-cloud { background: rgba(56, 32, 86, .88); color: #d2a8ff; border: 1px solid rgba(188,140,255,.5); }
+    .turn-pills {
+      position: absolute; top: 8px; right: 8px; display: flex; gap: 4px;
+    }
+    .turn-pill {
+      background: rgba(13,17,23,.84); color: var(--text); border: 1px solid var(--border);
+      border-radius: 6px; padding: 3px 7px; font-size: 0.72rem; font-weight: 700; cursor: pointer;
+    }
+    .turn-pill.on { border-color: var(--accent); color: #a5d6ff; }
+
+    .body { padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; flex: 1; }
+    .title-row { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }
+    .m-name { font-weight: 700; font-size: 0.96rem; }
+    .m-sub { font-size: 0.76rem; color: var(--muted); }
+    .scene-tag {
+      font-size: 0.71rem; padding: 2px 8px; border-radius: 6px;
+      background: var(--panel2); border: 1px solid var(--border); color: #c9d1d9; white-space: nowrap;
+    }
+    .metrics {
+      display: flex; flex-wrap: wrap; gap: 6px; font-size: 0.75rem; color: #c9d1d9;
+      font-variant-numeric: tabular-nums;
+    }
+    .pill {
+      background: #21262d; border: 1px solid #30363d; border-radius: 6px; padding: 2px 7px;
+    }
+    .foot {
+      margin-top: auto; padding-top: 8px; border-top: 1px solid #21262d;
+      display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+    }
+    .stars { display: inline-flex; gap: 2px; }
+    .star {
+      background: none; border: none; font-size: 1.15rem; cursor: pointer; padding: 1px;
+      color: #3a424d; line-height: 1;
+    }
+    .star.on { color: var(--gold); }
+
+    .modal {
+      position: fixed; inset: 0; z-index: 50; background: rgba(5, 7, 10, 0.96);
+      display: none; flex-direction: column;
+    }
+    .modal.open { display: flex; }
+    .modal-bar {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      padding: 10px 14px; background: var(--panel); border-bottom: 1px solid var(--border);
+    }
+    .modal-content { flex: 1; position: relative; overflow: auto; display: flex; align-items: center; justify-content: center; }
+    .modal-content img { max-width: 100%; max-height: 100%; object-fit: contain; }
+    .modal-content iframe { width: 100%; height: 100%; border: none; background: #000; }
+
+    .footer-note {
+      margin-top: 28px; padding-top: 14px; border-top: 1px solid var(--border);
+      font-size: 0.78rem; color: var(--muted); display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px;
+    }
+    .footer-note a { color: var(--accent); text-decoration: none; }
+  </style>
+</head>
+<body>
+  <div class="topbar">
+    <div class="brand-wrap">
+      <div class="brand">3D Visual LLM Benchmark Gallery</div>
+      <div id="hwSub" class="sub-hw">Procedural Three.js · Local 3× RTX 3090 vs Frontier Cloud</div>
+    </div>
+    <div class="nav">
+      <select id="sortSel" class="btn sm" aria-label="Sort runs">
+        <option value="newest">Sort: Newest</option>
+        <option value="speed">Sort: Fastest (tok/s)</option>
+        <option value="tokens">Sort: Most Tokens</option>
+        <option value="png">Sort: Detail (PNG KB)</option>
+        <option value="model">Sort: Model Name</option>
+      </select>
+      <button id="promptBtn" class="btn sm" type="button" style="display:none;">Prompt</button>
+      <button id="blindBtn" class="btn sm" type="button">Blind Mode: Off</button>
+      <a id="repoLink" class="btn sm" href="#" target="_blank" rel="noopener" style="display:none;">GitHub ↗</a>
+    </div>
+  </div>
+
+  <div class="wrap">
+    <div class="filters">
+      <div id="sceneTabs" class="tabs"></div>
+      <div id="countMeta" class="m-sub"></div>
+    </div>
+
+    <div id="promptBox" class="prompt-box"></div>
+    <div id="galleryGrid" class="grid"></div>
+
+    <div class="footer-note">
+      <span id="metaFoot"></span>
+      <span>All 3D scenes are 100% self-contained procedural Three.js (r170) — tap <b>Interactive 3D</b> on any card to orbit live.</span>
+    </div>
+  </div>
+
+  <div id="modal" class="modal">
+    <div class="modal-bar">
+      <div id="modalTitle" style="font-weight:700;font-size:0.9rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"></div>
+      <div style="display:flex;gap:8px;">
+        <a id="modalNewTab" class="btn sm" href="#" target="_blank" rel="noopener">Fullscreen ↗</a>
+        <button id="modalClose" class="btn sm primary" type="button">Close</button>
+      </div>
+    </div>
+    <div id="modalBody" class="modal-content"></div>
+  </div>
+
+  <script>
+    let dataCache = { scenes: [], runs: [], hardware: "", repo_url: "", generated_iso: "" };
+    let activeSceneFilter = "all";
+    let blindMode = false;
+    let sortMode = "newest";
+    let showPrompt = false;
+    const selectedTurn = {};
+    const localRatings = JSON.parse(localStorage.getItem("bench3d_ratings_v1") || "{}");
+
+    function esc(s) {
+      return String(s ?? "").replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
+    }
+
+    function openImageModal(src, title) {
+      document.getElementById("modalTitle").textContent = title;
+      document.getElementById("modalNewTab").href = src;
+      document.getElementById("modalBody").innerHTML = `<img src="${esc(src)}" alt="${esc(title)}" />`;
+      document.getElementById("modal").classList.add("open");
+    }
+
+    function openSceneModal(src, title) {
+      document.getElementById("modalTitle").textContent = title + " — Interactive WebGL";
+      document.getElementById("modalNewTab").href = src;
+      document.getElementById("modalBody").innerHTML = `<iframe src="${esc(src)}" allow="webgl"></iframe>`;
+      document.getElementById("modal").classList.add("open");
+    }
+
+    function closeModal() {
+      document.getElementById("modal").classList.remove("open");
+      document.getElementById("modalBody").innerHTML = "";
+    }
+
+    document.getElementById("modalClose").onclick = closeModal;
+    document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeModal(); });
+
+    document.getElementById("blindBtn").onclick = () => {
+      blindMode = !blindMode;
+      const b = document.getElementById("blindBtn");
+      b.textContent = blindMode ? "Blind Mode: ON (Tap to Reveal)" : "Blind Mode: Off";
+      b.classList.toggle("active-tab", blindMode);
+      renderGallery();
+    };
+
+    document.getElementById("sortSel").onchange = (e) => {
+      sortMode = e.target.value;
+      renderGallery();
+    };
+
+    document.getElementById("promptBtn").onclick = () => {
+      showPrompt = !showPrompt;
+      document.getElementById("promptBtn").classList.toggle("active-tab", showPrompt);
+      renderPromptBox();
+    };
+
+    function setFilter(id) {
+      activeSceneFilter = id;
+      renderTabs();
+      renderPromptBox();
+      renderGallery();
+    }
+
+    function setTurn(runId, idx) {
+      selectedTurn[runId] = idx;
+      renderGallery();
+    }
+
+    function rateRun(runId, stars) {
+      localRatings[runId] = stars;
+      localStorage.setItem("bench3d_ratings_v1", JSON.stringify(localRatings));
+      renderGallery();
+    }
+
+    function renderPromptBox() {
+      const box = document.getElementById("promptBox");
+      const btn = document.getElementById("promptBtn");
+      if (activeSceneFilter === "all") {
+        btn.style.display = "none";
+        box.classList.remove("open");
+        return;
+      }
+      const sc = dataCache.scenes.find(s => s.id === activeSceneFilter);
+      if (!sc || !sc.prompt) {
+        btn.style.display = "none";
+        box.classList.remove("open");
+        return;
+      }
+      btn.style.display = "inline-flex";
+      box.innerHTML = `<div class="prompt-title">${esc(sc.title)} — Prompt</div>${esc(sc.prompt)}`;
+      box.classList.toggle("open", showPrompt);
+    }
+
+    function renderTabs() {
+      const counts = {};
+      for (const r of dataCache.runs) counts[r.scene_id] = (counts[r.scene_id] || 0) + 1;
+      const tabs = [{ id: "all", title: `All Scenes (${dataCache.runs.length})` }];
+      for (const s of dataCache.scenes) {
+        if (counts[s.id]) tabs.push({ id: s.id, title: `${s.title} (${counts[s.id]})` });
+      }
+      document.getElementById("sceneTabs").innerHTML = tabs.map(t => `
+        <button class="btn sm ${activeSceneFilter === t.id ? "active-tab" : ""}"
+          onclick="setFilter('${esc(t.id)}')">${esc(t.title)}</button>
+      `).join("");
+    }
+
+    function activeTurnOf(r) {
+      const turns = r.turns || [];
+      const idx = selectedTurn[r.run_id] ?? Math.max(0, turns.length - 1);
+      return { turns, tIdx: idx, t: turns[idx] || {} };
+    }
+
+    function renderGallery() {
+      let runs = [...(dataCache.runs || [])];
+      if (activeSceneFilter !== "all") {
+        runs = runs.filter(r => r.scene_id === activeSceneFilter);
+      }
+
+      if (blindMode) {
+        runs.sort((a, b) => a.run_id.slice(-9).localeCompare(b.run_id.slice(-9)));
+      } else if (sortMode === "speed") {
+        runs.sort((a, b) => (activeTurnOf(b).t.decode_tps || 0) - (activeTurnOf(a).t.decode_tps || 0));
+      } else if (sortMode === "tokens") {
+        runs.sort((a, b) => (activeTurnOf(b).t.completion_tokens || 0) - (activeTurnOf(a).t.completion_tokens || 0));
+      } else if (sortMode === "png") {
+        runs.sort((a, b) => ((activeTurnOf(b).t.render || {}).png_bytes || 0) - ((activeTurnOf(a).t.render || {}).png_bytes || 0));
+      } else if (sortMode === "model") {
+        runs.sort((a, b) => String(a.model_name).localeCompare(String(b.model_name)));
+      } else {
+        runs.sort((a, b) => (b.created_at || 0) - (a.created_at || 0));
+      }
+
+      document.getElementById("countMeta").textContent = `${runs.length} WebGL OK scene${runs.length === 1 ? "" : "s"}`;
+
+      const grid = document.getElementById("galleryGrid");
+      grid.innerHTML = runs.map((r, i) => {
+        const { turns, tIdx, t } = activeTurnOf(r);
+        const rnd = t.render || {};
+        const isCloud = String(r.engine || "").toLowerCase().includes("cloud") || String(r.profile_id || "").startsWith("agy-");
+        const pngUrl = t.png_file ? `scenes/${encodeURIComponent(r.run_id)}/${encodeURIComponent(t.png_file)}` : "";
+        const htmlUrl = t.html_file ? `scenes/${encodeURIComponent(r.run_id)}/${encodeURIComponent(t.html_file)}` : "";
+        const displayTitle = blindMode ? `Candidate #${String.fromCharCode(65 + (i % 26))}${i >= 26 ? Math.floor(i/26) : ""}` : r.model_name;
+        const displaySub = blindMode ? `${r.scene_title}` : `${r.profile_id} · ${r.engine} · ${r.quant}`;
+        const badgeTxt = blindMode ? "WebGL OK" : (isCloud ? "Cloud Baseline" : "Local 3×3090");
+        const badgeCls = blindMode ? "st-local" : (isCloud ? "st-cloud" : "st-local");
+        const rating = localRatings[r.run_id] ?? r.rating ?? 0;
+
+        const turnBtns = turns.length > 1
+          ? `<div class="turn-pills">${turns.map((x, idx) =>
+              `<button class="turn-pill ${idx === tIdx ? "on" : ""}" onclick="event.stopPropagation();setTurn('${esc(r.run_id)}',${idx})">T${x.turn}</button>`
+            ).join("")}</div>`
+          : "";
+
+        const starsHtml = [1,2,3,4,5].map(s =>
+          `<button class="star ${rating >= s ? "on" : ""}" onclick="rateRun('${esc(r.run_id)}',${s})" title="Personal rating: ${s} stars">★</button>`
+        ).join("");
+
+        return `
+          <div class="card">
+            <div class="thumb-wrap" onclick="${pngUrl ? `openImageModal('${esc(pngUrl)}','${esc(displayTitle + " — " + r.scene_title)}')` : ""}">
+              ${pngUrl ? `<img src="${esc(pngUrl)}" loading="lazy" alt="${esc(displayTitle)}" />` : ""}
+              <span class="status-badge ${badgeCls}">${badgeTxt}</span>
+              ${turnBtns}
+            </div>
+            <div class="body">
+              <div class="title-row">
+                <div>
+                  <div class="m-name">${esc(displayTitle)}</div>
+                  <div class="m-sub">${esc(displaySub)}</div>
+                </div>
+                <span class="scene-tag">${esc(r.scene_title)}</span>
+              </div>
+              <div class="metrics">
+                <span class="pill">${esc(r.runner || "pii-minimal")} · ${esc(r.reasoning_effort || "max")}</span>
+                ${t.tool_call_count !== undefined ? `<span class="pill">${t.tool_call_count} tools</span>` : ""}
+                <span class="pill">${t.decode_tps ?? "?"} tok/s</span>
+                <span class="pill">${Number(t.completion_tokens || 0).toLocaleString()} tok</span>
+                <span class="pill">${t.total_s ?? "?"}s</span>
+                ${rnd.png_bytes ? `<span class="pill">${Math.round(rnd.png_bytes / 1024)} KB</span>` : ""}
+              </div>
+              <div class="foot">
+                <div class="stars">${starsHtml}</div>
+                <div style="display:flex;gap:6px;">
+                  ${htmlUrl ? `<button class="btn sm primary" onclick="openSceneModal('${esc(htmlUrl)}','${esc(displayTitle + " — " + r.scene_title)}')">Interactive 3D</button>` : ""}
+                  ${htmlUrl ? `<a class="btn sm" href="${esc(htmlUrl)}" target="_blank" rel="noopener">↗</a>` : ""}
+                </div>
+              </div>
+            </div>
+          </div>
+        `;
+      }).join("");
+    }
+
+    async function init() {
+      const r = await fetch("data.json", { cache: "no-store" });
+      dataCache = await r.json();
+      if (dataCache.hardware) {
+        document.getElementById("hwSub").textContent = dataCache.hardware;
+      }
+      if (dataCache.repo_url) {
+        const a = document.getElementById("repoLink");
+        a.href = dataCache.repo_url;
+        a.style.display = "inline-flex";
+      }
+      document.getElementById("metaFoot").textContent =
+        `Published ${dataCache.generated_iso || ""} · ${dataCache.runs.length} WebGL OK scenes`;
+
+      // Auto-select steampunk-circus or keep all if query param ?scene=...
+      const qs = new URLSearchParams(location.search);
+      const sParam = qs.get("scene");
+      if (sParam && dataCache.scenes.some(s => s.id === sParam)) {
+        activeSceneFilter = sParam;
+      }
+      renderTabs();
+      renderPromptBox();
+      renderGallery();
+    }
+
+    init();
+  </script>
+</body>
+</html>

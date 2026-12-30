@@ -1,0 +1,704 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
+<script type="importmap">
+{
+  "imports": {
+    "three": "../../vendor/three/build/three.module.min.js",
+    "three/addons/": "../../vendor/three/examples/jsm/"
+  }
+}
+</script>
+
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+<title>Japanese Pagoda Garden — Golden Hour</title>
+<style>
+  html, body {
+    margin: 0; padding: 0; width: 100vw; height: 100vh;
+    overflow: hidden; background: #201310;
+    font-family: Georgia, "Times New Roman", serif;
+  }
+  #app { position: fixed; inset: 0; width: 100vw; height: 100vh; overflow: hidden; }
+  #app canvas { display: block; width: 100vw; height: 100vh; touch-action: none; }
+  .caption {
+    position: fixed; left: 18px; bottom: 16px; z-index: 10;
+    pointer-events: none; color: #fff3dd; text-shadow: 0 2px 12px rgba(40,15,0,.85), 0 0 3px rgba(40,15,0,.9);
+    letter-spacing: .14em; user-select: none;
+  }
+  .caption h1 { margin: 0; font-size: clamp(15px, 2.4vw, 24px); font-weight: 600; letter-spacing: .22em; text-transform: uppercase; }
+  .caption p  { margin: 4px 0 0; font-size: clamp(10px, 1.4vw, 13px); opacity: .88; font-style: italic; letter-spacing: .08em; }
+  .hint {
+    position: fixed; right: 16px; bottom: 16px; z-index: 10; pointer-events: none;
+    color: rgba(255,240,215,.85); font-size: 11px; letter-spacing: .12em;
+    text-shadow: 0 1px 8px rgba(0,0,0,.8); user-select: none; text-align: right;
+  }
+</style>
+</head>
+<body>
+<div id="app"></div>
+<div class="caption"><h1>Pagoda Garden</h1><p>golden hour &middot; koi pond &middot; sakura</p></div>
+<div class="hint">drag to orbit &middot; scroll / pinch to zoom</div>
+
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+/* ------------------------------------------------------------------ */
+/* Renderer / scene / camera                                          */
+/* ------------------------------------------------------------------ */
+const container = document.getElementById('app');
+const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.12;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+container.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.fog = new THREE.Fog(0xf0a56e, 34, 88);
+
+const camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.1, 220);
+camera.position.set(13.8, 7.6, 15.6); // hero 3/4 view: pagoda left, pond + bridge right
+
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.target.set(-1.2, 3.2, 0.4);
+controls.enableDamping = true;
+controls.dampingFactor = 0.06;
+controls.minDistance = 6;
+controls.maxDistance = 34;
+controls.maxPolarAngle = Math.PI * 0.49;
+controls.minPolarAngle = Math.PI * 0.08;
+controls.enablePan = true;
+controls.panSpeed = 0.7;
+controls.rotateSpeed = 0.85;
+controls.zoomSpeed = 0.9;
+controls.touches = { ONE: THREE.TOUCH.ROTATE, TWO: THREE.TOUCH.DOLLY_PAN };
+controls.mouseButtons = { LEFT: THREE.MOUSE.ROTATE, MIDDLE: THREE.MOUSE.DOLLY, RIGHT: THREE.MOUSE.PAN };
+controls.update();
+
+/* ------------------------------------------------------------------ */
+/* Deterministic pseudo-random + small helpers                        */
+/* ------------------------------------------------------------------ */
+function mulberry32(seed) {
+  let a = seed >>> 0;
+  return function () {
+    a |= 0; a = (a + 0x6D2B79F5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+const rand = mulberry32(20261229);
+const rr = (min, max) => min + rand() * (max - min);
+const pick = (arr) => arr[Math.floor(rand() * arr.length)];
+
+function box(w, h, d, mat, x = 0, y = 0, z = 0) {
+  const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+  m.position.set(x, y, z); m.castShadow = true; m.receiveShadow = true; return m;
+}
+function cyl(rt, rb, h, mat, x = 0, y = 0, z = 0, seg = 14) {
+  const m = new THREE.Mesh(new THREE.CylinderGeometry(rt, rb, h, seg), mat);
+  m.position.set(x, y, z); m.castShadow = true; m.receiveShadow = true; return m;
+}
+function sph(r, mat, x = 0, y = 0, z = 0, w = 16, h = 12) {
+  const m = new THREE.Mesh(new THREE.SphereGeometry(r, w, h), mat);
+  m.position.set(x, y, z); m.castShadow = true; m.receiveShadow = true; return m;
+}
+// Cylinder (tube) between two points — used for rails, branches, horns.
+function tubeBetween(p1, p2, radius, mat, seg = 10) {
+  const dir = new THREE.Vector3().subVectors(p2, p1);
+  const len = dir.length();
+  if (!(len > 0.0001)) return new THREE.Mesh(new THREE.CylinderGeometry(radius, radius, 0.001, seg), mat);
+  const m = new THREE.Mesh(new THREE.CylinderGeometry(radius, radius, len, seg), mat);
+  m.position.copy(p1).addScaledVector(dir, 0.5);
+  m.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.clone().normalize());
+  m.castShadow = true; m.receiveShadow = true;
+  return m;
+}
+function curveTube(points, radius, mat, seg = 20) {
+  const curve = new THREE.CatmullRomCurve3(points.map(p => new THREE.Vector3(p[0], p[1], p[2])));
+  const m = new THREE.Mesh(new THREE.TubeGeometry(curve, seg, radius, 8, false), mat);
+  m.castShadow = true; m.receiveShadow = true; return m;
+}
+
+/* ------------------------------------------------------------------ */
+/* Procedural canvas textures (100% generated — no external files)    */
+/* ------------------------------------------------------------------ */
+function canvasTexture(size, draw, rx = 1, ry = 1) {
+  const c = document.createElement('canvas'); c.width = c.height = size;
+  draw(c.getContext('2d'), size);
+  const t = new THREE.CanvasTexture(c);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(rx, ry);
+  t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4;
+  return t;
+}
+const grassTex = canvasTexture(256, (g, s) => {
+  g.fillStyle = '#527a36'; g.fillRect(0, 0, s, s);
+  for (let i = 0; i < 900; i++) {
+    g.fillStyle = pick(['#436b2c', '#5d8a3e', '#6b9a45', '#3e6529', '#74994f']);
+    g.beginPath(); g.ellipse(rand() * s, rand() * s, rr(3, 14), rr(2, 8), rand() * Math.PI, 0, Math.PI * 2); g.fill();
+  }
+  for (let i = 0; i < 2500; i++) { g.fillStyle = rand() > .5 ? '#8fb35e' : '#355c22'; g.fillRect(rand() * s, rand() * s, 1.5, 3); }
+}, 10, 10);
+const woodTex = canvasTexture(256, (g, s) => {
+  g.fillStyle = '#6e4123'; g.fillRect(0, 0, s, s);
+  for (let y = 0; y < s; y += 32) {
+    g.fillStyle = pick(['#754626', '#653a1e', '#7d4d29']); g.fillRect(0, y, s, 30);
+    g.fillStyle = 'rgba(30,16,6,.8)'; g.fillRect(0, y + 30, s, 2);
+    for (let i = 0; i < 22; i++) { g.strokeStyle = 'rgba(45,24,10,.35)'; g.beginPath(); const yy = y + rr(3, 27); g.moveTo(0, yy); g.bezierCurveTo(s * .3, yy + rr(-2, 2), s * .7, yy + rr(-2, 2), s, yy); g.stroke(); }
+  }
+}, 1, 1);
+const darkWoodTex = canvasTexture(256, (g, s) => {
+  g.fillStyle = '#3d2817'; g.fillRect(0, 0, s, s);
+  for (let i = 0; i < 160; i++) { g.strokeStyle = 'rgba(18,10,4,.5)'; g.beginPath(); const y = rand() * s; g.moveTo(0, y); g.lineTo(s, y + rr(-4, 4)); g.stroke(); }
+  for (let y = 0; y < s; y += 42) { g.fillStyle = 'rgba(0,0,0,.55)'; g.fillRect(0, y, s, 2); }
+}, 1, 1);
+const roofTex = canvasTexture(256, (g, s) => {
+  g.fillStyle = '#31484c'; g.fillRect(0, 0, s, s);
+  for (let row = 0; row < 8; row++) {
+    const y = row * 32;
+    for (let col = 0; col < 8; col++) {
+      const x = col * 32 + (row % 2 ? 16 : 0);
+      const grad = g.createLinearGradient(x, y, x, y + 30);
+      grad.addColorStop(0, '#4b6b6e'); grad.addColorStop(.55, '#33514f'); grad.addColorStop(1, '#223a3c');
+      g.fillStyle = grad; g.beginPath(); g.arc(x + 16, y + 26, 15, Math.PI, 0); g.fill();
+      g.strokeStyle = 'rgba(12,20,20,.7)'; g.stroke();
+    }
+  }
+}, 2, 2);
+const stoneTex = canvasTexture(256, (g, s) => {
+  g.fillStyle = '#8d8d88'; g.fillRect(0, 0, s, s);
+  for (let i = 0; i < 1400; i++) { g.fillStyle = pick(['#7c7c76', '#9c9c95', '#a8a8a0', '#6f6f6a']); g.fillRect(rand() * s, rand() * s, rr(2, 9), rr(2, 9)); }
+  g.strokeStyle = 'rgba(60,60,55,.5)'; for (let i = 0; i < 12; i++) { g.beginPath(); let x = rand() * s, y = rand() * s; g.moveTo(x, y); for (let j = 0; j < 5; j++) { x += rr(-24, 24); y += rr(-24, 24); g.lineTo(x, y); } g.stroke(); }
+}, 1, 1);
+const shojiTex = canvasTexture(256, (g, s) => {
+  const grad = g.createRadialGradient(s / 2, s / 2, 10, s / 2, s / 2, s * .7);
+  grad.addColorStop(0, '#ffe9b0'); grad.addColorStop(.6, '#ffcf7e'); grad.addColorStop(1, '#f0a860');
+  g.fillStyle = grad; g.fillRect(0, 0, s, s);
+  g.strokeStyle = '#4a2c14'; g.lineWidth = 7; g.strokeRect(6, 6, s - 12, s - 12);
+  g.lineWidth = 4;
+  for (let i = 1; i < 4; i++) { g.beginPath(); g.moveTo(i * s / 4, 8); g.lineTo(i * s / 4, s - 8); g.stroke(); g.beginPath(); g.moveTo(8, i * s / 4); g.lineTo(s - 8, i * s / 4); g.stroke(); }
+});
+const gravelTex = canvasTexture(256, (g, s) => {
+  g.fillStyle = '#b9a888'; g.fillRect(0, 0, s, s);
+  for (let i = 0; i < 2200; i++) { g.fillStyle = pick(['#c9ba9c', '#a8977a', '#d3c4a4', '#94836a']); g.beginPath(); g.arc(rand() * s, rand() * s, rr(1, 4), 0, Math.PI * 2); g.fill(); }
+}, 3, 3);
+
+/* ------------------------------------------------------------------ */
+/* Materials                                                          */
+/* ------------------------------------------------------------------ */
+const M = {
+  grass:   new THREE.MeshStandardMaterial({ map: grassTex, roughness: 1 }),
+  wood:    new THREE.MeshStandardMaterial({ map: woodTex, roughness: .85 }),
+  darkWood:new THREE.MeshStandardMaterial({ map: darkWoodTex, roughness: .9 }),
+  red:     new THREE.MeshStandardMaterial({ color: 0xb3271e, roughness: .42, metalness: .08 }),
+  redDark: new THREE.MeshStandardMaterial({ color: 0x8a1d16, roughness: .5 }),
+  roof:    new THREE.MeshStandardMaterial({ map: roofTex, roughness: .75, metalness: .05 }),
+  roofEdge:new THREE.MeshStandardMaterial({ color: 0x24383b, roughness: .7 }),
+  stone:   new THREE.MeshStandardMaterial({ map: stoneTex, roughness: .95 }),
+  stonePlain: new THREE.MeshStandardMaterial({ color: 0x9a9a93, roughness: .95, flatShading: true }),
+  gold:    new THREE.MeshStandardMaterial({ color: 0xf2b93c, roughness: .28, metalness: .9, emissive: 0x442a00 }),
+  trunk:   new THREE.MeshStandardMaterial({ color: 0x5b3a26, roughness: 1 }),
+  bark:    new THREE.MeshStandardMaterial({ color: 0x6b4630, roughness: 1 }),
+  shoji:   new THREE.MeshStandardMaterial({ map: shojiTex, emissive: 0xffb84d, emissiveIntensity: 1.15, emissiveMap: shojiTex, roughness: .9 }),
+  shojiPlain: new THREE.MeshStandardMaterial({ color: 0xffd98f, emissive: 0xffb84d, emissiveIntensity: .9, roughness: .9 }),
+  gravel:  new THREE.MeshStandardMaterial({ map: gravelTex, roughness: 1 }),
+  water:   new THREE.MeshPhysicalMaterial({ color: 0x2f7d8c, roughness: .12, metalness: .05, transparent: true, opacity: .84, clearcoat: .7, clearcoatRoughness: .2 }),
+  sand:    new THREE.MeshStandardMaterial({ color: 0xd8c29a, roughness: 1 }),
+  leaf:    new THREE.MeshStandardMaterial({ color: 0x3f7a33, roughness: 1, flatShading: true }),
+  pine:    new THREE.MeshStandardMaterial({ color: 0x2f5e33, roughness: 1, flatShading: true }),
+};
+
+/* ------------------------------------------------------------------ */
+/* Sky, sun light, fog                                                */
+/* ------------------------------------------------------------------ */
+const sunDir = new THREE.Vector3(-0.62, 0.42, -0.38).normalize();
+const sky = new THREE.Mesh(
+  new THREE.SphereGeometry(90, 32, 16),
+  new THREE.ShaderMaterial({
+    side: THREE.BackSide, depthWrite: false, fog: false,
+    uniforms: { sunDir: { value: sunDir } },
+    vertexShader: `varying vec3 vDir; void main(){ vDir = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+    fragmentShader: `
+      varying vec3 vDir; uniform vec3 sunDir;
+      void main(){
+        float h = clamp(vDir.y, -0.08, 1.0);
+        vec3 zenith = vec3(0.36, 0.52, 0.74);
+        vec3 mid    = vec3(0.98, 0.62, 0.42);
+        vec3 horizon= vec3(1.00, 0.78, 0.50);
+        vec3 col = mix(horizon, mid, smoothstep(0.0, 0.22, h));
+        col = mix(col, zenith, smoothstep(0.18, 0.65, h));
+        float sunAmt = max(dot(normalize(vDir), normalize(sunDir)), 0.0);
+        col += vec3(1.0, 0.55, 0.18) * pow(sunAmt, 28.0) * 0.85;
+        col += vec3(1.0, 0.75, 0.35) * pow(sunAmt, 180.0) * 1.4;
+        col = mix(vec3(0.55, 0.42, 0.36), col, smoothstep(-0.08, 0.02, vDir.y));
+        gl_FragColor = vec4(col, 1.0);
+      }`
+  })
+);
+sky.renderOrder = -10;
+scene.add(sky);
+
+const sun = new THREE.DirectionalLight(0xffa95e, 2.7);
+sun.position.copy(sunDir).multiplyScalar(32);
+sun.castShadow = true;
+sun.shadow.mapSize.set(2048, 2048);
+sun.shadow.camera.left = -22; sun.shadow.camera.right = 22;
+sun.shadow.camera.top = 22; sun.shadow.camera.bottom = -22;
+sun.shadow.camera.near = 2; sun.shadow.camera.far = 70;
+sun.shadow.bias = -0.0004; sun.shadow.normalBias = 0.03;
+scene.add(sun, sun.target);
+scene.add(new THREE.HemisphereLight(0xffdfb0, 0x41603a, 0.75));
+
+/* ------------------------------------------------------------------ */
+/* Ground, path, distant hills & pines                                */
+/* ------------------------------------------------------------------ */
+const ground = new THREE.Mesh(new THREE.PlaneGeometry(90, 90), M.grass);
+ground.rotation.x = -Math.PI / 2; ground.receiveShadow = true;
+scene.add(ground);
+
+const gravelPath = new THREE.Mesh(new THREE.CircleGeometry(4.6, 36), M.gravel);
+gravelPath.rotation.x = -Math.PI / 2; gravelPath.position.set(-5.5, 0.02, 1.6);
+gravelPath.scale.set(1, 1.35, 1); gravelPath.receiveShadow = true;
+scene.add(gravelPath);
+
+function hill(x, z, r, h, color) {
+  const m = new THREE.Mesh(new THREE.ConeGeometry(r, h, 7),
+    new THREE.MeshStandardMaterial({ color, roughness: 1, flatShading: true }));
+  m.position.set(x, h / 2 - 0.5, z); m.rotation.y = rand() * Math.PI; scene.add(m); return m;
+}
+hill(-24, -26, 14, 11, 0x7a5f6e); hill(-6, -30, 18, 13, 0x6d5468);
+hill(14, -28, 16, 12, 0x7d5f68); hill(30, -18, 13, 9, 0x6b5263);
+
+function pine(x, z, s = 1) {
+  const g = new THREE.Group();
+  g.add(cyl(0.14 * s, 0.22 * s, 1.6 * s, M.trunk, 0, 0.8 * s, 0));
+  [[0.85, 1.9], [0.65, 2.6], [0.42, 3.3]].forEach(([r, y]) => {
+    const c = new THREE.Mesh(new THREE.ConeGeometry(r * s, 1.4 * s, 8), M.pine);
+    c.position.y = y * s; c.castShadow = true; g.add(c);
+  });
+  g.position.set(x, 0, z); scene.add(g); return g;
+}
+pine(-13.5, -14, 1.4); pine(12.5, -16, 1.7); pine(19, -11, 1.2); pine(-18, -8, 1.1); pine(9, -19, 1.5);
+
+/* ------------------------------------------------------------------ */
+/* Pagoda — 3 tiers, upturned eaves, shoji, golden spire              */
+/* ------------------------------------------------------------------ */
+function buildRoof(width, depth, height, yBase) {
+  const g = new THREE.Group();
+  // Dark underside / eave slab
+  g.add(box(width + 0.35, 0.16, depth + 0.35, M.darkWood, 0, yBase, 0));
+  // 4-sided pyramid roof (square footprint via circumradius = side / sqrt(2))
+  const roof = new THREE.Mesh(new THREE.ConeGeometry(width / Math.SQRT2, height, 4, 1), M.roof);
+  roof.position.y = yBase + 0.08 + height / 2;
+  roof.rotation.y = Math.PI / 4; roof.castShadow = true; roof.receiveShadow = true;
+  g.add(roof);
+  // Ridge cap
+  g.add(box(Math.min(width, depth) * 0.34, 0.14, 0.22, M.roofEdge, 0, yBase + 0.12 + height, 0));
+  // Upturned corners: curved horn tubes + gold tips
+  const hw = width / 2, hd = depth / 2;
+  [[-1, -1], [1, -1], [-1, 1], [1, 1]].forEach(([sx, sz]) => {
+    const horn = curveTube([
+      [sx * hw * 0.72, yBase + height * 0.62, sz * hd * 0.72],
+      [sx * (hw + 0.28), yBase + height * 0.78, sz * (hd + 0.28)],
+      [sx * (hw + 0.62), yBase + height + 0.34, sz * (hd + 0.62)],
+      [sx * (hw + 0.78), yBase + height + 0.58, sz * (hd + 0.78)]
+    ], 0.09, M.roofEdge, 14);
+    g.add(horn);
+    g.add(sph(0.13, M.gold, sx * (hw + 0.8), yBase + height + 0.62, sz * (hd + 0.8)));
+  });
+  return g;
+}
+
+function buildTier(width, floorY, bodyH) {
+  const g = new THREE.Group();
+  const half = width / 2;
+  // Floor / beam plate
+  g.add(box(width, 0.22, width, M.darkWood, 0, floorY, 0));
+  g.add(box(width + 0.25, 0.18, width + 0.25, M.redDark, 0, floorY + 0.2, 0));
+  // Red-lacquered corner pillars
+  [[-1, -1], [1, -1], [-1, 1], [1, 1]].forEach(([sx, sz]) => {
+    g.add(cyl(0.13, 0.16, bodyH, M.red, sx * (half - 0.28), floorY + 0.3 + bodyH / 2, sz * (half - 0.28), 12));
+    g.add(box(0.38, 0.16, 0.38, M.stone, sx * (half - 0.28), floorY + 0.38, sz * (half - 0.28)));
+    g.add(box(0.36, 0.12, 0.36, M.gold, sx * (half - 0.28), floorY + 0.32 + bodyH, sz * (half - 0.28)));
+  });
+  // Walls: dark wood core + glowing shoji panels on all 4 faces
+  g.add(box(width - 0.7, bodyH * 0.82, width - 0.7, M.darkWood, 0, floorY + 0.3 + bodyH * 0.41, 0));
+  const fw = width - 1.1, fh = bodyH * 0.62, fy = floorY + 0.3 + bodyH * 0.44;
+  const faces = [
+    { x: 0, z: half - 0.32, ry: 0 }, { x: 0, z: -half + 0.32, ry: Math.PI },
+    { x: half - 0.32, z: 0, ry: Math.PI / 2 }, { x: -half + 0.32, z: 0, ry: -Math.PI / 2 }
+  ];
+  faces.forEach(f => {
+    const p = new THREE.Mesh(new THREE.PlaneGeometry(fw, fh), M.shoji);
+    p.position.set(f.x, fy, f.z); p.rotation.y = f.ry; g.add(p);
+    // mullion frame
+    const fr = new THREE.Mesh(new THREE.BoxGeometry(fw + 0.14, fh + 0.14, 0.06), M.darkWood);
+    fr.position.set(f.x, fy, f.z); fr.rotation.y = f.ry;
+    fr.translateZ(-0.035); fr.castShadow = true; g.add(fr);
+    // re-add glowing pane in front of frame (frame was a solid box, so offset pane)
+    const p2 = new THREE.Mesh(new THREE.PlaneGeometry(fw, fh), M.shoji);
+    p2.position.set(f.x, fy, f.z); p2.rotation.y = f.ry; p2.translateZ(0.045); g.add(p2);
+  });
+  return g;
+}
+
+const pagoda = new THREE.Group();
+pagoda.position.set(-5.5, 0, -3.2);
+// Stone plinth + front steps
+pagoda.add(box(8.2, 0.7, 8.2, M.stone, 0, 0.35, 0));
+pagoda.add(box(7.0, 0.55, 7.0, M.stone, 0, 0.82, 0));
+pagoda.add(box(3.4, 0.28, 1.1, M.stone, 0, 0.14, 4.35));
+pagoda.add(box(2.6, 0.28, 0.9, M.stone, 0, 0.38, 4.15));
+pagoda.add(box(1.8, 0.28, 0.7, M.stone, 0, 0.62, 3.95));
+
+let py = 1.1; // top of plinth
+const tiers = [
+  { w: 6.0, h: 2.35, roofH: 1.15, roofW: 7.6 },
+  { w: 4.6, h: 2.15, roofH: 1.05, roofW: 5.9 },
+  { w: 3.2, h: 1.95, roofH: 0.95, roofW: 4.3 }
+];
+tiers.forEach(t => {
+  pagoda.add(buildTier(t.w, py, t.h));
+  const roofY = py + 0.3 + t.h + 0.1;
+  pagoda.add(buildRoof(t.roofW, t.roofW, t.roofH, roofY));
+  py = roofY + t.roofH + 0.08;
+});
+// Golden spire finial
+const spire = new THREE.Group(); spire.position.y = py;
+spire.add(cyl(0.07, 0.1, 1.5, M.gold, 0, 0.75, 0, 10));
+[[0.46, 0.22], [0.36, 0.52], [0.27, 0.82], [0.19, 1.1], [0.12, 1.36]].forEach(([r, y]) => {
+  const ring = new THREE.Mesh(new THREE.TorusGeometry(r, 0.045, 8, 20), M.gold);
+  ring.position.y = y; ring.rotation.x = Math.PI / 2; ring.castShadow = true; spire.add(ring);
+});
+spire.add(sph(0.2, M.gold, 0, 1.62, 0));
+const flame = new THREE.Mesh(new THREE.ConeGeometry(0.13, 0.55, 10), M.gold);
+flame.position.y = 2.05; flame.castShadow = true; spire.add(flame);
+pagoda.add(spire);
+scene.add(pagoda);
+
+/* ------------------------------------------------------------------ */
+/* Koi pond, stepping stones, arched bridge                           */
+/* ------------------------------------------------------------------ */
+const POND = { x: 3.5, z: 3.4, rx: 4.6, rz: 3.0 };
+const pondBed = new THREE.Mesh(new THREE.CircleGeometry(1, 48), M.sand);
+pondBed.rotation.x = -Math.PI / 2; pondBed.position.set(POND.x, 0.06, POND.z);
+pondBed.scale.set(POND.rx, POND.rz, 1); pondBed.receiveShadow = true; scene.add(pondBed);
+
+const water = new THREE.Mesh(new THREE.CircleGeometry(1, 48), M.water);
+water.rotation.x = -Math.PI / 2; water.position.set(POND.x, 0.22, POND.z);
+water.scale.set(POND.rx - 0.15, POND.rz - 0.15, 1); scene.add(water);
+
+// Ring of rim stones around the ellipse
+for (let i = 0; i < 30; i++) {
+  const a = (i / 30) * Math.PI * 2;
+  const r = new THREE.Mesh(new THREE.DodecahedronGeometry(rr(0.3, 0.45), 0), M.stonePlain);
+  r.position.set(POND.x + Math.cos(a) * (POND.rx + 0.12), 0.14, POND.z + Math.sin(a) * (POND.rz + 0.12));
+  r.scale.set(rr(1.2, 1.7), 0.55, rr(0.9, 1.2)); r.rotation.set(rand() * 3, rand() * 3, rand() * 3);
+  r.castShadow = r.receiveShadow = true; scene.add(r);
+}
+// Lily pads + blossoms
+const lilyPads = [];
+[[ -1.4, -0.7, 0.55], [1.7, 0.9, 0.42], [0.3, 1.3, 0.5], [-0.5, 1.1, 0.36]].forEach(([dx, dz, r]) => {
+  const pad = new THREE.Group();
+  const leaf = new THREE.Mesh(new THREE.CircleGeometry(r, 18, 0.4, Math.PI * 1.7), M.leaf);
+  leaf.rotation.x = -Math.PI / 2; leaf.receiveShadow = true; pad.add(leaf);
+  if (rand() > 0.4) pad.add(sph(0.09, new THREE.MeshStandardMaterial({ color: 0xffc7dd, emissive: 0x661133, roughness: .6 }), 0, 0.08, 0));
+  pad.position.set(POND.x + dx, 0.24, POND.z + dz); scene.add(pad); lilyPads.push(pad);
+});
+
+// Stepping stones: path pagoda -> pond, plus a few at the bridge foot
+function steppingStone(x, z, r = 0.55) {
+  const s = cyl(r, r * 1.15, 0.13, M.stonePlain, x, 0.07, z, 9);
+  s.scale.z = rr(0.75, 1); s.rotation.y = rand() * Math.PI; scene.add(s); return s;
+}
+[[-4.6, 2.2], [-3.4, 3.0], [-2.1, 2.6], [-0.9, 3.2], [0.4, 2.9]].forEach(([x, z]) => steppingStone(x, z, rr(0.45, 0.6)));
+steppingStone(POND.x - 1.1, POND.z + POND.rz + 0.6, 0.55);
+steppingStone(POND.x + 1.2, POND.z + POND.rz + 0.65, 0.5);
+
+// Arched red bridge across the pond (along Z)
+const bridge = new THREE.Group();
+const bridgeLen = POND.rz * 2 + 1.5, plankCount = 13;
+const plankYs = [];
+for (let i = 0; i < plankCount; i++) {
+  const t = i / (plankCount - 1);
+  const z = POND.z - bridgeLen / 2 + t * bridgeLen;
+  const y = 0.42 + Math.sin(Math.PI * t) * 0.85;
+  plankYs.push(y);
+  const slope = Math.cos(Math.PI * t) * 0.85 * Math.PI / bridgeLen; // dy/dz
+  const plank = box(1.25, 0.12, bridgeLen / plankCount + 0.12, M.wood, POND.x, y, z);
+  plank.rotation.x = -Math.atan(slope); bridge.add(plank);
+  // Support arch ribs under the deck
+  if (i % 2 === 0) bridge.add(box(1.35, 0.1, 0.18, M.darkWood, POND.x, y - 0.14, z));
+}
+// Side posts + handrails following the arch
+[-0.62, 0.62].forEach(dx => {
+  for (let i = 0; i < plankCount; i += 2) {
+    const t = i / (plankCount - 1);
+    const z = POND.z - bridgeLen / 2 + t * bridgeLen;
+    bridge.add(cyl(0.07, 0.08, 0.85, M.red, POND.x + dx, plankYs[i] + 0.45, z, 10));
+    bridge.add(sph(0.1, M.gold, POND.x + dx, plankYs[i] + 0.92, z, 10, 8));
+  }
+  for (let i = 0; i < plankCount - 1; i++) {
+    const t1 = i / (plankCount - 1), t2 = (i + 1) / (plankCount - 1);
+    bridge.add(tubeBetween(
+      new THREE.Vector3(POND.x + dx, plankYs[i] + 0.85, POND.z - bridgeLen / 2 + t1 * bridgeLen),
+      new THREE.Vector3(POND.x + dx, plankYs[i + 1] + 0.85, POND.z - bridgeLen / 2 + t2 * bridgeLen), 0.05, M.red, 8));
+  }
+});
+// Arch legs into the water
+[-1, 1].forEach(s => {
+  bridge.add(cyl(0.16, 0.2, 1.1, M.darkWood, POND.x - 0.45, 0.45, POND.z + s * (bridgeLen / 2 - 0.5), 10));
+  bridge.add(cyl(0.16, 0.2, 1.1, M.darkWood, POND.x + 0.45, 0.45, POND.z + s * (bridgeLen / 2 - 0.5), 10));
+});
+scene.add(bridge);
+
+/* ------------------------------------------------------------------ */
+/* Carved stone lantern (toro) with warm point light                  */
+/* ------------------------------------------------------------------ */
+function buildLantern(x, z, s = 1) {
+  const g = new THREE.Group();
+  g.add(box(0.85 * s, 0.3 * s, 0.85 * s, M.stone, 0, 0.15 * s, 0));
+  g.add(cyl(0.22 * s, 0.28 * s, 0.55 * s, M.stone, 0, 0.55 * s, 0, 10));
+  g.add(box(0.75 * s, 0.18 * s, 0.75 * s, M.stone, 0, 0.9 * s, 0));
+  // Firebox with glowing windows
+  const firebox = box(0.62 * s, 0.55 * s, 0.62 * s, M.stone, 0, 1.28 * s, 0); g.add(firebox);
+  const glowMat = new THREE.MeshStandardMaterial({ color: 0xffc46b, emissive: 0xff9a2e, emissiveIntensity: 2.2, roughness: .6 });
+  [[0, 0.32, 0], [0, -0.32, Math.PI], [0.32, 0, Math.PI / 2], [-0.32, 0, -Math.PI / 2]].forEach(([off, , ry]) => {
+    const p = new THREE.Mesh(new THREE.PlaneGeometry(0.36 * s, 0.34 * s), glowMat);
+    p.position.set(off * s * 1.9 * (Math.abs(off) > 0.01 ? 1 : 1), 1.28 * s, 0); // placeholder, fixed below
+    p.rotation.y = ry;
+    // place correctly on each face
+    p.position.set(Math.sin(ry) * 0.32 * s, 1.28 * s, Math.cos(ry) * 0.32 * s);
+    g.add(p);
+  });
+  g.add(box(0.85 * s, 0.16 * s, 0.85 * s, M.stone, 0, 1.62 * s, 0));
+  const roof = new THREE.Mesh(new THREE.ConeGeometry(0.78 * s, 0.5 * s, 4), M.stone);
+  roof.position.y = 1.95 * s; roof.rotation.y = Math.PI / 4; roof.castShadow = true; g.add(roof);
+  g.add(cyl(0.07 * s, 0.09 * s, 0.35 * s, M.stone, 0, 2.32 * s, 0, 8));
+  g.add(sph(0.13 * s, M.stone, 0, 2.55 * s, 0, 12, 10));
+  const light = new THREE.PointLight(0xffa64d, 22, 11, 1.8);
+  light.position.set(0, 1.3 * s, 0); g.add(light);
+  g.position.set(x, 0, z); scene.add(g);
+  return { group: g, light };
+}
+const lantern = buildLantern(-1.1, 5.6, 1.15);
+buildLantern(8.6, 6.4, 0.8);
+
+/* ------------------------------------------------------------------ */
+/* Sakura trees + drifting petals                                     */
+/* ------------------------------------------------------------------ */
+const sakuraPinks = [0xf6a8c3, 0xf58db0, 0xffc1d4, 0xee87a8, 0xfbbbd0].map(c =>
+  new THREE.MeshStandardMaterial({ color: c, roughness: .95, flatShading: true }));
+const canopies = [];
+const treeTops = [];
+
+function sakuraTree(x, z, s, seed) {
+  const local = mulberry32(seed);
+  const g = new THREE.Group();
+  // Gnarled trunk: curved tube + branching limbs
+  const lean = local() * 0.7 - 0.35;
+  g.add(curveTube([[0, 0, 0], [lean * 0.4, 1.1 * s, 0.1], [lean, 2.2 * s, 0.25], [lean * 1.15, 3.1 * s, 0.3]], 0.24 * s, M.trunk, 18));
+  const top = new THREE.Vector3(lean * 1.15, 3.1 * s, 0.3);
+  for (let b = 0; b < 4; b++) {
+    const ang = (b / 4) * Math.PI * 2 + local() * 0.6;
+    const end = new THREE.Vector3(top.x + Math.cos(ang) * 1.5 * s, top.y + 0.9 * s, top.z + Math.sin(ang) * 1.5 * s);
+    g.add(curveTube([top.toArray(), [(top.x + end.x) / 2 + Math.cos(ang) * 0.3 * s, top.y + 0.55 * s, (top.z + end.z) / 2], end.toArray()], 0.11 * s, M.bark, 10));
+  }
+  // Canopy: many pink clusters
+  const canopy = new THREE.Group(); canopy.position.copy(top);
+  for (let i = 0; i < 16; i++) {
+    const a = local() * Math.PI * 2, r = local() * 1.7 * s, yy = local() * 1.1 * s;
+    const c = new THREE.Mesh(new THREE.IcosahedronGeometry(rr(0.65, 1.15) * s, 1), pick(sakuraPinks));
+    c.position.set(Math.cos(a) * r, yy + 0.55 * s, Math.sin(a) * r);
+    c.scale.y = 0.72; c.castShadow = true; c.receiveShadow = true;
+    canopy.add(c);
+  }
+  g.add(canopy); canopies.push(canopy);
+  treeTops.push(new THREE.Vector3(x, top.y + 0.6 * s, z));
+  g.position.set(x, 0, z); g.rotation.y = local() * Math.PI * 2;
+  scene.add(g); return g;
+}
+sakuraTree(-9.5, -1.5, 1.35, 11);
+sakuraTree(9.2, -4.5, 1.2, 22);
+sakuraTree(-2.8, -6.8, 1.05, 33);
+sakuraTree(9.8, 5.2, 0.95, 44);
+sakuraTree(-10.5, 5.8, 1.0, 55);
+
+// Azalea / leafy bushes & decorative rocks
+function bush(x, z, s, mat) {
+  const g = new THREE.Group();
+  for (let i = 0; i < 4; i++) {
+    const b = sph(rr(0.35, 0.55) * s, mat, rr(-0.35, 0.35) * s, rr(0.25, 0.5) * s, rr(-0.35, 0.35) * s, 10, 8);
+    b.scale.y = 0.75; g.add(b);
+  }
+  g.position.set(x, 0, z); scene.add(g);
+}
+const azaleaMat = new THREE.MeshStandardMaterial({ color: 0xf28bb0, roughness: 1, flatShading: true });
+bush(-8, 2.5, 1.1, M.leaf); bush(7.6, -1.2, 1, azaleaMat); bush(-3.2, 5.2, 0.9, M.leaf);
+bush(11.5, 1.5, 1.2, M.leaf); bush(-7.5, -4.5, 1, azaleaMat); bush(2.2, -5.5, 1.1, M.leaf);
+function rock(x, z, s) {
+  const r = new THREE.Mesh(new THREE.DodecahedronGeometry(s, 0), M.stonePlain);
+  r.position.set(x, s * 0.35, z); r.scale.set(1.3, 0.7, 1); r.rotation.set(rand(), rand() * 3, rand());
+  r.castShadow = r.receiveShadow = true; scene.add(r);
+}
+rock(-8.6, 3.4, 0.5); rock(8.2, 0.2, 0.4); rock(-0.6, -6.4, 0.55); rock(12.2, -2.5, 0.45);
+
+// Petals — InstancedMesh of small planes, drifting down from the trees
+const PETAL_COUNT = 150;
+const petals = new THREE.InstancedMesh(
+  new THREE.PlaneGeometry(0.24, 0.17),
+  new THREE.MeshStandardMaterial({ color: 0xffb6cf, roughness: .9, side: THREE.DoubleSide }),
+  PETAL_COUNT
+);
+petals.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+const petalData = [];
+for (let i = 0; i < PETAL_COUNT; i++) {
+  const src = pick(treeTops);
+  petalData.push({
+    x: src.x + rr(-1.8, 1.8), y: rr(0.5, src.y + 1), z: src.z + rr(-1.8, 1.8),
+    vy: rr(0.35, 0.8), phase: rand() * Math.PI * 2, spin: rr(0.5, 1.6), sway: rr(0.5, 1.3)
+  });
+}
+scene.add(petals);
+const dummy = new THREE.Object3D();
+
+/* ------------------------------------------------------------------ */
+/* Koi fish                                                           */
+/* ------------------------------------------------------------------ */
+function makeKoi(bodyColor, bellyColor) {
+  const g = new THREE.Group();
+  const bodyMat = new THREE.MeshStandardMaterial({ color: bodyColor, roughness: .45 });
+  const body = new THREE.Mesh(new THREE.SphereGeometry(0.32, 16, 12), bodyMat);
+  body.scale.set(1.7, 0.45, 0.62); body.castShadow = true; g.add(body);
+  const belly = new THREE.Mesh(new THREE.SphereGeometry(0.28, 12, 10),
+    new THREE.MeshStandardMaterial({ color: bellyColor, roughness: .5 }));
+  belly.scale.set(1.5, 0.35, 0.5); belly.position.y = -0.08; g.add(belly);
+  // Orange / white patches
+  for (let i = 0; i < 3; i++) {
+    const p = sph(rr(0.1, 0.16), new THREE.MeshStandardMaterial({ color: 0xe85d1f, roughness: .5 }),
+      rr(-0.35, 0.35), 0.12, rr(-0.1, 0.1), 8, 6);
+    p.scale.set(1.2, 0.4, 0.7); g.add(p);
+  }
+  // Head, eyes, whiskers
+  const head = sph(0.2, bodyMat, 0.48, 0.02, 0, 12, 10); head.scale.set(1, 0.8, 0.9); g.add(head);
+  [-1, 1].forEach(sz => {
+    g.add(sph(0.045, new THREE.MeshStandardMaterial({ color: 0x111111, roughness: .3 }), 0.55, 0.09, sz * 0.12, 8, 6));
+    g.add(tubeBetween(new THREE.Vector3(0.62, -0.02, sz * 0.08), new THREE.Vector3(0.82, -0.06, sz * 0.16), 0.012,
+      new THREE.MeshStandardMaterial({ color: 0xdddddd }), 4));
+  });
+  // Tail fin on a pivot so it can wag
+  const tailPivot = new THREE.Group(); tailPivot.position.set(-0.52, 0, 0); g.add(tailPivot);
+  const tail = new THREE.Mesh(new THREE.ConeGeometry(0.22, 0.55, 4),
+    new THREE.MeshStandardMaterial({ color: bodyColor, roughness: .6, side: THREE.DoubleSide, transparent: true, opacity: .92 }));
+  tail.rotation.z = Math.PI / 2; tail.scale.z = 0.18; tail.position.x = -0.27; tail.castShadow = true;
+  tailPivot.add(tail);
+  // Pectoral fins
+  [-1, 1].forEach(sz => {
+    const fin = new THREE.Mesh(new THREE.CircleGeometry(0.14, 8), tail.material);
+    fin.position.set(0.28, -0.06, sz * 0.3); fin.rotation.set(sz * 0.8, 0, -0.6); g.add(fin);
+  });
+  return { group: g, tailPivot };
+}
+const koi = [
+  { ...makeKoi(0xf6f2ea, 0xffffff), rx: 3.2, rz: 2.0, speed: 0.22, angle: 0.4, phase: 0 },
+  { ...makeKoi(0xe85d1f, 0xffe8d6), rx: 2.5, rz: 1.55, speed: -0.3, angle: 2.2, phase: 2.1 },
+  { ...makeKoi(0xf2f0ea, 0xffffff), rx: 3.7, rz: 2.35, speed: 0.16, angle: 4.1, phase: 4.4 },
+  { ...makeKoi(0xd64520, 0xffffff), rx: 1.7, rz: 1.05, speed: -0.38, angle: 5.3, phase: 1.2 }
+];
+koi.forEach(k => scene.add(k.group));
+
+/* ------------------------------------------------------------------ */
+/* Water ripples                                                      */
+/* ------------------------------------------------------------------ */
+const ripples = [];
+for (let i = 0; i < 7; i++) {
+  const r = new THREE.Mesh(new THREE.RingGeometry(0.34, 0.42, 32),
+    new THREE.MeshBasicMaterial({ color: 0xfff2cf, transparent: true, opacity: 0, side: THREE.DoubleSide, depthWrite: false }));
+  r.rotation.x = -Math.PI / 2; r.position.y = 0.235;
+  r.position.set(POND.x + rr(-2.5, 2.5), 0.235, POND.z + rr(-1.5, 1.5));
+  scene.add(r);
+  ripples.push({ mesh: r, life: rand() }); // 0..1
+}
+
+/* ------------------------------------------------------------------ */
+/* Animation                                                          */
+/* ------------------------------------------------------------------ */
+const clock = new THREE.Clock();
+function animate() {
+  requestAnimationFrame(animate);
+  const dt = Math.min(clock.getDelta(), 0.05);
+  const t = clock.elapsedTime;
+
+  controls.update();
+
+  // Water shimmer + lily pads bobbing
+  water.position.y = 0.22 + Math.sin(t * 1.1) * 0.012;
+  lilyPads.forEach((p, i) => { p.position.y = 0.245 + Math.sin(t * 1.3 + i * 1.7) * 0.015; p.rotation.y += dt * 0.05; });
+
+  // Expanding ripple rings
+  ripples.forEach(r => {
+    r.life += dt * 0.35;
+    if (r.life >= 1) {
+      r.life = 0;
+      r.mesh.position.set(POND.x + rr(-2.6, 2.6), 0.235, POND.z + rr(-1.5, 1.5));
+    }
+    const s = 0.4 + r.life * 3.2;
+    r.mesh.scale.set(s, s, 1);
+    r.mesh.material.opacity = 0.55 * (1 - r.life);
+  });
+
+  // Koi swimming smoothly around elliptical paths
+  koi.forEach(k => {
+    k.angle += dt * k.speed;
+    const x = POND.x + Math.cos(k.angle) * k.rx;
+    const z = POND.z + Math.sin(k.angle) * k.rz;
+    const dx = -Math.sin(k.angle) * k.rx * Math.sign(k.speed);
+    const dz = Math.cos(k.angle) * k.rz * Math.sign(k.speed);
+    k.group.position.set(x, 0.3 + Math.sin(t * 2.2 + k.phase) * 0.03, z);
+    k.group.rotation.y = -Math.atan2(dz, dx);
+    k.group.rotation.z = Math.sin(t * 2.2 + k.phase) * 0.05;
+    k.tailPivot.rotation.y = Math.sin(t * 6 + k.phase) * 0.5;
+  });
+
+  // Sakura canopy sway in the evening breeze
+  canopies.forEach((c, i) => { c.rotation.z = Math.sin(t * 0.7 + i * 1.3) * 0.02; c.rotation.x = Math.cos(t * 0.55 + i) * 0.015; });
+
+  // Petals drifting down and sideways
+  for (let i = 0; i < PETAL_COUNT; i++) {
+    const p = petalData[i];
+    p.y -= p.vy * dt;
+    p.x += Math.sin(t * 1.4 + p.phase) * p.sway * dt;
+    p.z += Math.cos(t * 1.1 + p.phase) * p.sway * 0.7 * dt;
+    if (p.y < 0.08) { const src = pick(treeTops); p.x = src.x + rr(-1.8, 1.8); p.y = src.y + rr(0, 1.2); p.z = src.z + rr(-1.8, 1.8); }
+    dummy.position.set(p.x, p.y, p.z);
+    dummy.rotation.set(t * p.spin + p.phase, t * p.spin * 0.7, Math.sin(t * 2 + p.phase) * 0.8);
+    dummy.updateMatrix();
+    petals.setMatrixAt(i, dummy.matrix);
+  }
+  petals.instanceMatrix.needsUpdate = true;
+
+  // Lantern flame flicker
+  lantern.light.intensity = 21 + Math.sin(t * 11) * 2.2 + Math.sin(t * 23.7) * 1.4;
+
+  renderer.render(scene, camera);
+}
+animate();
+
+/* ------------------------------------------------------------------ */
+/* Resize                                                             */
+/* ------------------------------------------------------------------ */
+window.addEventListener('resize', () => {
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+});
+</script>
+</body>
+</html>

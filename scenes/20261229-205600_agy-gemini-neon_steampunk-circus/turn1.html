@@ -1,0 +1,2965 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
+<script type="importmap">
+{
+  "imports": {
+    "three": "../../vendor/three/build/three.module.min.js",
+    "three/addons/": "../../vendor/three/examples/jsm/"
+  }
+}
+</script>
+
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Le Cirque Mécanique — Steampunk Circus Big Top</title>
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+    html, body {
+      width: 100vw;
+      height: 100vh;
+      overflow: hidden;
+      background: #0c0507;
+      touch-action: none;
+      user-select: none;
+      -webkit-user-select: none;
+      font-family: Georgia, "Times New Roman", serif;
+    }
+    canvas {
+      display: block;
+      width: 100vw;
+      height: 100vh;
+      touch-action: none;
+    }
+    #plaque {
+      position: fixed;
+      left: 18px;
+      bottom: 16px;
+      pointer-events: none;
+      color: rgba(240, 206, 146, 0.72);
+      letter-spacing: 0.18em;
+      font-size: 11px;
+      text-transform: uppercase;
+      text-shadow: 0 1px 6px rgba(0, 0, 0, 0.85);
+      padding: 6px 12px;
+      border-left: 2px solid rgba(212, 162, 76, 0.55);
+      background: linear-gradient(90deg, rgba(18, 7, 10, 0.52), rgba(18, 7, 10, 0.0));
+    }
+    #plaque span {
+      display: block;
+      font-size: 9px;
+      letter-spacing: 0.14em;
+      color: rgba(196, 164, 128, 0.55);
+      margin-top: 2px;
+    }
+  </style>
+</head>
+<body>
+  <div id="plaque">
+    Le Cirque M&eacute;canique
+    <span>Drag to orbit &bull; Scroll / pinch to zoom</span>
+  </div>
+
+  <script type="module">
+    import * as THREE from 'three';
+    import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+    // =========================================================================
+    // 1. RENDERER, SCENE, CAMERA & CONTROLS
+    // =========================================================================
+    const renderer = new THREE.WebGLRenderer({
+      antialias: true,
+      powerPreference: 'high-performance'
+    });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.18;
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    document.body.appendChild(renderer.domElement);
+
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x120609);
+    scene.fog = new THREE.FogExp2(0x16090c, 0.0145);
+
+    const camera = new THREE.PerspectiveCamera(
+      58,
+      window.innerWidth / window.innerHeight,
+      0.25,
+      110
+    );
+    // Low-angle sweeping 3/4 hero vantage inside the tent viewing aisle:
+    // captures the full circular sawdust ring below, both riveted king-poles
+    // with clockwork gears, curved bleachers, velvet entrance, and swinging
+    // trapeze acrobats under the striped canopy dome.
+    camera.position.set(5.4, 3.35, 14.9);
+
+    const controls = new OrbitControls(camera, renderer.domElement);
+    controls.target.set(-0.15, 6.25, -0.6);
+    controls.enableDamping = true;
+    controls.dampingFactor = 0.06;
+    controls.rotateSpeed = 0.68;
+    controls.zoomSpeed = 0.85;
+    controls.panSpeed = 0.6;
+    controls.minDistance = 4.5;
+    controls.maxDistance = 21.0;
+    controls.minPolarAngle = 0.22;
+    controls.maxPolarAngle = Math.PI * 0.54;
+    controls.touches = {
+      ONE: THREE.TOUCH.ROTATE,
+      TWO: THREE.TOUCH.DOLLY_PAN
+    };
+    controls.update();
+
+    // =========================================================================
+    // 2. SHARED ARCHITECTURAL CONSTANTS & CANOPY SURFACE FUNCTION
+    // =========================================================================
+    const R_TENT = 24.5;
+    const EAVE_Y = 9.8;
+    const POLE_X = 8.6;
+    const RING_INNER_R = 6.45;
+    const RING_OUTER_R = 7.08;
+    const RIB_COUNT = 24;
+
+    function canopyHeight(x, z) {
+      const r = Math.hypot(x, z);
+      const u = Math.min(r / R_TENT, 1.0);
+      const d1 = Math.hypot(x + POLE_X, z);
+      const d2 = Math.hypot(x - POLE_X, z);
+      const p1 = Math.exp(-Math.pow(d1 / 11.4, 1.32));
+      const p2 = Math.exp(-Math.pow(d2 / 11.4, 1.32));
+      const ridge = Math.pow(Math.pow(p1, 2.5) + Math.pow(p2, 2.5), 1.0 / 2.5);
+      const edgeMask = Math.max(0.0, 1.0 - Math.pow(u, 2.85));
+      const theta = Math.atan2(z, x);
+      const scallop = 0.22 * Math.sin(u * Math.PI) * Math.abs(Math.sin(theta * (RIB_COUNT * 0.5)));
+      return EAVE_Y + 13.4 * ridge * edgeMask + scallop;
+    }
+
+    // =========================================================================
+    // 3. PROCEDURAL TEXTURES & ENVIRONMENT MAP (100% CANVAS-GENERATED)
+    // =========================================================================
+    function createProceduralEnvMap() {
+      const c = document.createElement('canvas');
+      c.width = 512;
+      c.height = 256;
+      const ctx = c.getContext('2d');
+
+      const bg = ctx.createLinearGradient(0, 0, 0, 256);
+      bg.addColorStop(0.0, '#2e0b11');
+      bg.addColorStop(0.32, '#5e1a1e');
+      bg.addColorStop(0.52, '#3d1c16');
+      bg.addColorStop(0.74, '#4e311a');
+      bg.addColorStop(1.0, '#1c100a');
+      ctx.fillStyle = bg;
+      ctx.fillRect(0, 0, 512, 256);
+
+      // Warm striped reflections on upper dome
+      for (let i = 0; i < 24; i++) {
+        ctx.fillStyle = i % 2 === 0 ? 'rgba(230, 198, 148, 0.24)' : 'rgba(90, 12, 18, 0.22)';
+        ctx.fillRect((i / 24) * 512, 0, 512 / 24, 120);
+      }
+
+      // Warm golden Edison bulb specular hotspots
+      for (let i = 0; i < 28; i++) {
+        const bx = (i / 28) * 512 + 8;
+        const by = 68 + Math.sin(i * 1.4) * 18;
+        const g = ctx.createRadialGradient(bx, by, 0, bx, by, 16);
+        g.addColorStop(0, 'rgba(255, 224, 145, 0.95)');
+        g.addColorStop(0.35, 'rgba(255, 172, 72, 0.45)');
+        g.addColorStop(1, 'rgba(255, 140, 40, 0)');
+        ctx.fillStyle = g;
+        ctx.fillRect(bx - 16, by - 16, 32, 32);
+      }
+
+      // Subtle teal spotlight glints for rich metallic highlights
+      for (const sx of [130, 382]) {
+        const g = ctx.createRadialGradient(sx, 78, 0, sx, 78, 42);
+        g.addColorStop(0, 'rgba(110, 240, 240, 0.85)');
+        g.addColorStop(0.4, 'rgba(42, 188, 192, 0.35)');
+        g.addColorStop(1, 'rgba(20, 90, 100, 0)');
+        ctx.fillStyle = g;
+        ctx.fillRect(sx - 42, 36, 84, 84);
+      }
+
+      // Warm amber spotlights
+      for (const sx of [256, 48, 464]) {
+        const g = ctx.createRadialGradient(sx, 90, 0, sx, 90, 48);
+        g.addColorStop(0, 'rgba(255, 212, 128, 0.9)');
+        g.addColorStop(0.45, 'rgba(255, 154, 52, 0.35)');
+        g.addColorStop(1, 'rgba(180, 80, 20, 0)');
+        ctx.fillStyle = g;
+        ctx.fillRect(sx - 48, 42, 96, 96);
+      }
+
+      const eqTex = new THREE.CanvasTexture(c);
+      eqTex.mapping = THREE.EquirectangularReflectionMapping;
+      eqTex.colorSpace = THREE.SRGBColorSpace;
+
+      const pmrem = new THREE.PMREMGenerator(renderer);
+      pmrem.compileEquirectangularShader();
+      const envRT = pmrem.fromEquirectangular(eqTex);
+      eqTex.dispose();
+      pmrem.dispose();
+      return envRT.texture;
+    }
+
+    scene.environment = createProceduralEnvMap();
+
+    function createCanopyTextures() {
+      const w = 1024;
+      const h = 1024;
+      const c = document.createElement('canvas');
+      c.width = w;
+      c.height = h;
+      const ctx = c.getContext('2d');
+
+      const bumpC = document.createElement('canvas');
+      bumpC.width = w;
+      bumpC.height = h;
+      const bCtx = bumpC.getContext('2d');
+      bCtx.fillStyle = '#808080';
+      bCtx.fillRect(0, 0, w, h);
+
+      const stripes = 24;
+      const sw = w / stripes;
+      for (let i = 0; i < stripes; i++) {
+        const x = i * sw;
+        const isRed = i % 2 === 0;
+        const grad = ctx.createLinearGradient(x, 0, x + sw, 0);
+        if (isRed) {
+          grad.addColorStop(0.0, '#5a0e16');
+          grad.addColorStop(0.16, '#841922');
+          grad.addColorStop(0.5, '#961e28');
+          grad.addColorStop(0.84, '#841922');
+          grad.addColorStop(1.0, '#5a0e16');
+        } else {
+          grad.addColorStop(0.0, '#bfa67a');
+          grad.addColorStop(0.16, '#dfd0ad');
+          grad.addColorStop(0.5, '#ebe0c3');
+          grad.addColorStop(0.84, '#dfd0ad');
+          grad.addColorStop(1.0, '#bfa67a');
+        }
+        ctx.fillStyle = grad;
+        ctx.fillRect(x, 0, sw + 1, h);
+
+        // Stitched panel seam
+        ctx.fillStyle = 'rgba(32, 12, 10, 0.55)';
+        ctx.fillRect(x - 1, 0, 2.5, h);
+        bCtx.fillStyle = '#282828';
+        bCtx.fillRect(x - 1.5, 0, 3, h);
+
+        // Subtle gold pinstripe inside red panels
+        if (isRed) {
+          ctx.fillStyle = 'rgba(218, 174, 88, 0.45)';
+          ctx.fillRect(x + 4, 0, 2, h);
+          ctx.fillRect(x + sw - 6, 0, 2, h);
+        }
+      }
+
+      // Woven canvas grain & warm vintage patina
+      for (let y = 0; y < h; y += 4) {
+        ctx.fillStyle = y % 8 === 0 ? 'rgba(35, 18, 10, 0.045)' : 'rgba(255, 240, 210, 0.025)';
+        ctx.fillRect(0, y, w, 2);
+        bCtx.fillStyle = y % 8 === 0 ? '#747474' : '#8c8c8c';
+        bCtx.fillRect(0, y, w, 2);
+      }
+
+      // Subtle darker shading near crown (y=0) and eave (y=h)
+      const vGrad = ctx.createLinearGradient(0, 0, 0, h);
+      vGrad.addColorStop(0.0, 'rgba(24, 8, 10, 0.45)');
+      vGrad.addColorStop(0.2, 'rgba(24, 8, 10, 0.05)');
+      vGrad.addColorStop(0.84, 'rgba(24, 8, 10, 0.06)');
+      vGrad.addColorStop(1.0, 'rgba(20, 6, 8, 0.42)');
+      ctx.fillStyle = vGrad;
+      ctx.fillRect(0, 0, w, h);
+
+      // Ornate gold filigree band near the eave edge
+      ctx.fillStyle = 'rgba(212, 162, 72, 0.65)';
+      ctx.fillRect(0, h - 44, w, 4);
+      ctx.fillRect(0, h - 20, w, 3);
+      for (let i = 0; i < 64; i++) {
+        const cx = (i + 0.5) * (w / 64);
+        ctx.beginPath();
+        ctx.arc(cx, h - 32, 6, 0, Math.PI * 2);
+        ctx.strokeStyle = 'rgba(226, 180, 92, 0.65)';
+        ctx.lineWidth = 1.6;
+        ctx.stroke();
+      }
+
+      const map = new THREE.CanvasTexture(c);
+      map.wrapS = THREE.RepeatWrapping;
+      map.wrapT = THREE.ClampToEdgeWrapping;
+      map.colorSpace = THREE.SRGBColorSpace;
+      map.anisotropy = 8;
+
+      const bumpMap = new THREE.CanvasTexture(bumpC);
+      bumpMap.wrapS = THREE.RepeatWrapping;
+      bumpMap.wrapT = THREE.ClampToEdgeWrapping;
+
+      return { map, bumpMap };
+    }
+
+    function createSawdustTextures() {
+      const s = 1024;
+      const c = document.createElement('canvas');
+      c.width = s;
+      c.height = s;
+      const ctx = c.getContext('2d');
+
+      const bc = document.createElement('canvas');
+      bc.width = s;
+      bc.height = s;
+      const bCtx = bc.getContext('2d');
+
+      // Base warm golden-ochre sawdust radial gradient
+      const rg = ctx.createRadialGradient(s / 2, s / 2, 20, s / 2, s / 2, s / 2);
+      rg.addColorStop(0.0, '#cfa05a');
+      rg.addColorStop(0.45, '#bd8c47');
+      rg.addColorStop(0.82, '#9e6f33');
+      rg.addColorStop(1.0, '#784f22');
+      ctx.fillStyle = rg;
+      ctx.fillRect(0, 0, s, s);
+
+      bCtx.fillStyle = '#808080';
+      bCtx.fillRect(0, 0, s, s);
+
+      // Subtle concentric raked rings
+      for (let r = 40; r < s * 0.48; r += 11) {
+        ctx.beginPath();
+        ctx.arc(s / 2, s / 2, r, 0, Math.PI * 2);
+        ctx.strokeStyle = r % 22 === 0 ? 'rgba(85, 48, 16, 0.14)' : 'rgba(245, 208, 138, 0.1)';
+        ctx.lineWidth = 3;
+        ctx.stroke();
+
+        bCtx.beginPath();
+        bCtx.arc(s / 2, s / 2, r, 0, Math.PI * 2);
+        bCtx.strokeStyle = r % 22 === 0 ? '#686868' : '#989898';
+        bCtx.lineWidth = 2.5;
+        bCtx.stroke();
+      }
+
+      // Faint ornate vintage compass star dusted in the center
+      ctx.save();
+      ctx.translate(s / 2, s / 2);
+      ctx.strokeStyle = 'rgba(130, 32, 24, 0.24)';
+      ctx.lineWidth = 5;
+      ctx.beginPath();
+      ctx.arc(0, 0, 170, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(0, 0, 152, 0, Math.PI * 2);
+      ctx.strokeStyle = 'rgba(218, 168, 72, 0.28)';
+      ctx.lineWidth = 3;
+      ctx.stroke();
+
+      for (let i = 0; i < 8; i++) {
+        ctx.rotate(Math.PI / 4);
+        ctx.beginPath();
+        ctx.moveTo(0, -148);
+        ctx.lineTo(18, -36);
+        ctx.lineTo(0, -18);
+        ctx.lineTo(-18, -36);
+        ctx.closePath();
+        ctx.fillStyle = i % 2 === 0 ? 'rgba(132, 28, 26, 0.22)' : 'rgba(222, 176, 84, 0.22)';
+        ctx.fill();
+      }
+      ctx.restore();
+
+      // Thousands of tactile wood-shaving sawdust flecks
+      let seed = 1337;
+      const rand = () => {
+        seed = (seed * 16807) % 2147483647;
+        return (seed - 1) / 2147483646;
+      };
+      for (let i = 0; i < 24000; i++) {
+        const px = rand() * s;
+        const py = rand() * s;
+        const len = 2 + rand() * 5;
+        const ang = rand() * Math.PI * 2;
+        const shade = rand();
+        ctx.strokeStyle =
+          shade > 0.66
+            ? 'rgba(242, 210, 142, 0.42)'
+            : shade > 0.33
+              ? 'rgba(155, 102, 42, 0.36)'
+              : 'rgba(92, 54, 22, 0.35)';
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.moveTo(px, py);
+        ctx.lineTo(px + Math.cos(ang) * len, py + Math.sin(ang) * len);
+        ctx.stroke();
+
+        if (i % 2 === 0) {
+          bCtx.fillStyle = shade > 0.5 ? '#a2a2a2' : '#5e5e5e';
+          bCtx.fillRect(px, py, 2, 2);
+        }
+      }
+
+      const map = new THREE.CanvasTexture(c);
+      map.colorSpace = THREE.SRGBColorSpace;
+      map.anisotropy = 8;
+      const bumpMap = new THREE.CanvasTexture(bc);
+      return { map, bumpMap };
+    }
+
+    function createRivetedMetalTextures(baseHex, hiHex, darkHex, includeRivets = true) {
+      const s = 512;
+      const c = document.createElement('canvas');
+      c.width = s;
+      c.height = s;
+      const ctx = c.getContext('2d');
+
+      const bc = document.createElement('canvas');
+      bc.width = s;
+      bc.height = s;
+      const bCtx = bc.getContext('2d');
+
+      ctx.fillStyle = baseHex;
+      ctx.fillRect(0, 0, s, s);
+      bCtx.fillStyle = '#808080';
+      bCtx.fillRect(0, 0, s, s);
+
+      // Brushed metal streaks & subtle patina variation
+      let seed = 4219;
+      const rand = () => {
+        seed = (seed * 16807) % 2147483647;
+        return (seed - 1) / 2147483646;
+      };
+      for (let i = 0; i < 650; i++) {
+        const y = rand() * s;
+        ctx.fillStyle = rand() > 0.5 ? hiHex : darkHex;
+        ctx.globalAlpha = 0.06 + rand() * 0.08;
+        ctx.fillRect(0, y, s, 1 + rand() * 3);
+      }
+      ctx.globalAlpha = 1.0;
+
+      // Subtle dark oil stains & tarnish patches
+      for (let i = 0; i < 40; i++) {
+        const x = rand() * s;
+        const y = rand() * s;
+        const r = 16 + rand() * 52;
+        const g = ctx.createRadialGradient(x, y, 0, x, y, r);
+        g.addColorStop(0, 'rgba(30, 20, 12, 0.16)');
+        g.addColorStop(1, 'rgba(30, 20, 12, 0)');
+        ctx.fillStyle = g;
+        ctx.fillRect(x - r, y - r, r * 2, r * 2);
+      }
+
+      if (includeRivets) {
+        // Horizontal and vertical plate seams
+        const rows = 4;
+        const rowH = s / rows;
+        for (let r = 0; r < rows; r++) {
+          const y = r * rowH;
+          ctx.fillStyle = 'rgba(18, 12, 8, 0.58)';
+          ctx.fillRect(0, y, s, 3);
+          ctx.fillStyle = 'rgba(255, 232, 180, 0.22)';
+          ctx.fillRect(0, y + 3, s, 2);
+
+          bCtx.fillStyle = '#252525';
+          bCtx.fillRect(0, y, s, 3);
+
+          // Rivet lines along seams
+          const rivetCount = 16;
+          for (let k = 0; k < rivetCount; k++) {
+            const rx = (k + 0.5) * (s / rivetCount);
+            for (const ry of [y + 12, y + rowH - 12]) {
+              ctx.beginPath();
+              ctx.arc(rx, ry, 4.2, 0, Math.PI * 2);
+              ctx.fillStyle = 'rgba(20, 12, 6, 0.55)';
+              ctx.fill();
+
+              const rg = ctx.createRadialGradient(rx - 1.2, ry - 1.2, 0.4, rx, ry, 3.8);
+              rg.addColorStop(0, hiHex);
+              rg.addColorStop(0.7, baseHex);
+              rg.addColorStop(1, darkHex);
+              ctx.beginPath();
+              ctx.arc(rx, ry, 3.6, 0, Math.PI * 2);
+              ctx.fillStyle = rg;
+              ctx.fill();
+
+              bCtx.beginPath();
+              bCtx.arc(rx, ry, 4.0, 0, Math.PI * 2);
+              bCtx.fillStyle = '#e8e8e8';
+              bCtx.fill();
+            }
+          }
+        }
+      }
+
+      const map = new THREE.CanvasTexture(c);
+      map.wrapS = THREE.RepeatWrapping;
+      map.wrapT = THREE.RepeatWrapping;
+      map.colorSpace = THREE.SRGBColorSpace;
+      map.anisotropy = 8;
+
+      const bumpMap = new THREE.CanvasTexture(bc);
+      bumpMap.wrapS = THREE.RepeatWrapping;
+      bumpMap.wrapT = THREE.RepeatWrapping;
+
+      return { map, bumpMap };
+    }
+
+    function createWoodTexture() {
+      const s = 512;
+      const c = document.createElement('canvas');
+      c.width = s;
+      c.height = s;
+      const ctx = c.getContext('2d');
+
+      ctx.fillStyle = '#4e2f1d';
+      ctx.fillRect(0, 0, s, s);
+
+      const planks = 8;
+      const ph = s / planks;
+      let seed = 8821;
+      const rand = () => {
+        seed = (seed * 16807) % 2147483647;
+        return (seed - 1) / 2147483646;
+      };
+
+      for (let p = 0; p < planks; p++) {
+        const y0 = p * ph;
+        const tone = Math.floor(rand() * 18) - 9;
+        ctx.fillStyle = `rgb(${82 + tone}, ${48 + Math.floor(tone * 0.6)}, ${28 + Math.floor(tone * 0.4)})`;
+        ctx.fillRect(0, y0, s, ph - 2);
+
+        // Wood grain streaks
+        for (let g = 0; g < 44; g++) {
+          const gy = y0 + rand() * (ph - 4);
+          ctx.fillStyle = rand() > 0.45 ? 'rgba(32, 16, 8, 0.24)' : 'rgba(136, 86, 48, 0.16)';
+          ctx.fillRect(0, gy, s, 1 + rand() * 2.2);
+        }
+
+        // Plank gap
+        ctx.fillStyle = '#1d0e08';
+        ctx.fillRect(0, y0 + ph - 2.5, s, 2.5);
+      }
+
+      const tex = new THREE.CanvasTexture(c);
+      tex.wrapS = THREE.RepeatWrapping;
+      tex.wrapT = THREE.RepeatWrapping;
+      tex.colorSpace = THREE.SRGBColorSpace;
+      tex.anisotropy = 8;
+      return tex;
+    }
+
+    function createVelvetTexture() {
+      const s = 512;
+      const c = document.createElement('canvas');
+      c.width = s;
+      c.height = s;
+      const ctx = c.getContext('2d');
+
+      const folds = 12;
+      const fw = s / folds;
+      for (let i = 0; i < folds; i++) {
+        const x = i * fw;
+        const g = ctx.createLinearGradient(x, 0, x + fw, 0);
+        g.addColorStop(0.0, '#2e050b');
+        g.addColorStop(0.28, '#6f0f1c');
+        g.addColorStop(0.5, '#921728');
+        g.addColorStop(0.75, '#590b16');
+        g.addColorStop(1.0, '#280409');
+        ctx.fillStyle = g;
+        ctx.fillRect(x, 0, fw + 1, s);
+      }
+
+      // Gold brocade hem trim
+      ctx.fillStyle = '#c8953c';
+      ctx.fillRect(0, s - 34, s, 5);
+      ctx.fillRect(0, s - 12, s, 4);
+      for (let i = 0; i < 32; i++) {
+        const cx = (i + 0.5) * (s / 32);
+        ctx.beginPath();
+        ctx.moveTo(cx, s - 28);
+        ctx.lineTo(cx + 6, s - 21);
+        ctx.lineTo(cx, s - 14);
+        ctx.lineTo(cx - 6, s - 21);
+        ctx.closePath();
+        ctx.fillStyle = '#e5b85c';
+        ctx.fill();
+      }
+
+      const tex = new THREE.CanvasTexture(c);
+      tex.wrapS = THREE.RepeatWrapping;
+      tex.wrapT = THREE.ClampToEdgeWrapping;
+      tex.colorSpace = THREE.SRGBColorSpace;
+      return tex;
+    }
+
+    function createGaugeTexture() {
+      const s = 256;
+      const c = document.createElement('canvas');
+      c.width = s;
+      c.height = s;
+      const ctx = c.getContext('2d');
+
+      const g = ctx.createRadialGradient(128, 128, 10, 128, 128, 120);
+      g.addColorStop(0, '#fff4cf');
+      g.addColorStop(0.75, '#f2c872');
+      g.addColorStop(1, '#b87a2a');
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.arc(128, 128, 122, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Red high-pressure arc
+      ctx.beginPath();
+      ctx.arc(128, 128, 96, -0.35, 0.72);
+      ctx.strokeStyle = '#a81919';
+      ctx.lineWidth = 14;
+      ctx.stroke();
+
+      // Dial ticks
+      ctx.save();
+      ctx.translate(128, 128);
+      for (let i = 0; i <= 24; i++) {
+        const a = Math.PI * 0.75 + (i / 24) * Math.PI * 1.5;
+        const inner = i % 4 === 0 ? 74 : 86;
+        ctx.beginPath();
+        ctx.moveTo(Math.cos(a) * inner, Math.sin(a) * inner);
+        ctx.lineTo(Math.cos(a) * 106, Math.sin(a) * 106);
+        ctx.strokeStyle = '#24140a';
+        ctx.lineWidth = i % 4 === 0 ? 4 : 2;
+        ctx.stroke();
+      }
+      // Indicator needle
+      ctx.rotate(-0.45);
+      ctx.beginPath();
+      ctx.moveTo(-18, 0);
+      ctx.lineTo(86, 0);
+      ctx.strokeStyle = '#1b0d06';
+      ctx.lineWidth = 6;
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(0, 0, 13, 0, Math.PI * 2);
+      ctx.fillStyle = '#382210';
+      ctx.fill();
+      ctx.restore();
+
+      const tex = new THREE.CanvasTexture(c);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      return tex;
+    }
+
+    function createBannerTexture() {
+      const w = 1024;
+      const h = 256;
+      const c = document.createElement('canvas');
+      c.width = w;
+      c.height = h;
+      const ctx = c.getContext('2d');
+
+      const bg = ctx.createLinearGradient(0, 0, 0, h);
+      bg.addColorStop(0, '#460910');
+      bg.addColorStop(0.5, '#70121d');
+      bg.addColorStop(1, '#3b070c');
+      ctx.fillStyle = bg;
+      ctx.fillRect(0, 0, w, h);
+
+      // Double gold ornamental border
+      ctx.strokeStyle = '#dfae54';
+      ctx.lineWidth = 8;
+      ctx.strokeRect(14, 14, w - 28, h - 28);
+      ctx.strokeStyle = '#f5d484';
+      ctx.lineWidth = 2.5;
+      ctx.strokeRect(26, 26, w - 52, h - 52);
+
+      // Flanking decorative gears
+      for (const gx of [108, w - 108]) {
+        ctx.save();
+        ctx.translate(gx, h / 2);
+        ctx.strokeStyle = '#dfae54';
+        ctx.lineWidth = 4;
+        ctx.beginPath();
+        ctx.arc(0, 0, 38, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(0, 0, 16, 0, Math.PI * 2);
+        ctx.stroke();
+        for (let t = 0; t < 12; t++) {
+          const a = (t / 12) * Math.PI * 2;
+          ctx.fillStyle = '#dfae54';
+          ctx.save();
+          ctx.rotate(a);
+          ctx.fillRect(36, -5, 11, 10);
+          ctx.restore();
+        }
+        ctx.restore();
+      }
+
+      // Victorian serif title
+      ctx.fillStyle = '#f8da8c';
+      ctx.font = 'bold 54px Georgia, "Times New Roman", serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.shadowColor = 'rgba(0, 0, 0, 0.75)';
+      ctx.shadowBlur = 8;
+      ctx.fillText('LE CIRQUE M\u00C9CANIQUE', w / 2, h / 2 - 12);
+
+      ctx.shadowBlur = 0;
+      ctx.fillStyle = '#d4a14c';
+      ctx.font = '20px Georgia, "Times New Roman", serif';
+      ctx.fillText('\u2726  GRAND AERIAL AUTOMATON PAVILION  \u2726', w / 2, h / 2 + 44);
+
+      const tex = new THREE.CanvasTexture(c);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      tex.anisotropy = 8;
+      return tex;
+    }
+
+    function createNetTexture() {
+      const s = 256;
+      const c = document.createElement('canvas');
+      c.width = s;
+      c.height = s;
+      const ctx = c.getContext('2d');
+      ctx.clearRect(0, 0, s, s);
+
+      // Diamond woven rope mesh
+      ctx.strokeStyle = '#c8aa76';
+      ctx.lineWidth = 6.5;
+      ctx.lineCap = 'round';
+      const step = 64;
+      for (let i = -s; i <= s * 2; i += step) {
+        ctx.beginPath();
+        ctx.moveTo(i, 0);
+        ctx.lineTo(i + s, s);
+        ctx.stroke();
+
+        ctx.beginPath();
+        ctx.moveTo(i, s);
+        ctx.lineTo(i + s, 0);
+        ctx.stroke();
+      }
+
+      // Knots at intersections
+      ctx.fillStyle = '#e0c592';
+      for (let y = 0; y <= s; y += step / 2) {
+        for (let x = 0; x <= s; x += step / 2) {
+          if ((Math.round(x / (step / 2)) + Math.round(y / (step / 2))) % 2 === 0) {
+            ctx.beginPath();
+            ctx.arc(x, y, 5.2, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        }
+      }
+
+      const tex = new THREE.CanvasTexture(c);
+      tex.wrapS = THREE.RepeatWrapping;
+      tex.wrapT = THREE.RepeatWrapping;
+      tex.repeat.set(9, 4);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      return tex;
+    }
+
+    function createRadialGlowTexture(innerRGBA, midRGBA) {
+      const s = 128;
+      const c = document.createElement('canvas');
+      c.width = s;
+      c.height = s;
+      const ctx = c.getContext('2d');
+      const g = ctx.createRadialGradient(64, 64, 0, 64, 64, 64);
+      g.addColorStop(0.0, innerRGBA);
+      g.addColorStop(0.32, midRGBA);
+      g.addColorStop(1.0, 'rgba(0, 0, 0, 0)');
+      ctx.fillStyle = g;
+      ctx.fillRect(0, 0, s, s);
+      const tex = new THREE.CanvasTexture(c);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      return tex;
+    }
+
+    function createSteamTexture() {
+      const s = 128;
+      const c = document.createElement('canvas');
+      c.width = s;
+      c.height = s;
+      const ctx = c.getContext('2d');
+      ctx.clearRect(0, 0, s, s);
+      const lobes = [
+        [64, 64, 48, 0.34],
+        [46, 56, 32, 0.25],
+        [82, 58, 30, 0.24],
+        [60, 44, 28, 0.22],
+        [68, 78, 30, 0.20]
+      ];
+      for (const [lx, ly, lr, a] of lobes) {
+        const g = ctx.createRadialGradient(lx, ly, 2, lx, ly, lr);
+        g.addColorStop(0, `rgba(248, 232, 212, ${a})`);
+        g.addColorStop(0.55, `rgba(220, 200, 185, ${a * 0.45})`);
+        g.addColorStop(1, 'rgba(200, 185, 175, 0)');
+        ctx.fillStyle = g;
+        ctx.fillRect(0, 0, s, s);
+      }
+      const tex = new THREE.CanvasTexture(c);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      return tex;
+    }
+
+    // =========================================================================
+    // 4. SHARED MATERIALS PALETTE
+    // =========================================================================
+    const canopyTex = createCanopyTextures();
+    const sawdustTex = createSawdustTextures();
+    const brassTex = createRivetedMetalTextures('#c4933f', '#f0cf7b', '#694916', true);
+    const copperTex = createRivetedMetalTextures('#b96438', '#e69766', '#5e2b14', false);
+    const ironTex = createRivetedMetalTextures('#38363a', '#615d64', '#18161a', true);
+    const woodTex = createWoodTexture();
+    const velvetTex = createVelvetTexture();
+    const gaugeTex = createGaugeTexture();
+    const bannerTex = createBannerTexture();
+    const netTex = createNetTexture();
+    const warmGlowTex = createRadialGlowTexture('rgba(255, 240, 195, 1.0)', 'rgba(255, 178, 72, 0.42)');
+    const steamTex = createSteamTexture();
+
+    const matRivetedBrass = new THREE.MeshStandardMaterial({
+      map: brassTex.map,
+      bumpMap: brassTex.bumpMap,
+      bumpScale: 0.04,
+      metalness: 0.84,
+      roughness: 0.28,
+      envMapIntensity: 1.25
+    });
+
+    const matPolishedBrass = new THREE.MeshStandardMaterial({
+      color: 0xd9a84e,
+      metalness: 0.88,
+      roughness: 0.22,
+      envMapIntensity: 1.35
+    });
+
+    const matAntiqueBrass = new THREE.MeshStandardMaterial({
+      color: 0x9c722c,
+      metalness: 0.8,
+      roughness: 0.36,
+      envMapIntensity: 1.1
+    });
+
+    const matCopper = new THREE.MeshStandardMaterial({
+      map: copperTex.map,
+      bumpMap: copperTex.bumpMap,
+      bumpScale: 0.025,
+      metalness: 0.86,
+      roughness: 0.26,
+      envMapIntensity: 1.25
+    });
+
+    const matDarkIron = new THREE.MeshStandardMaterial({
+      map: ironTex.map,
+      bumpMap: ironTex.bumpMap,
+      bumpScale: 0.03,
+      metalness: 0.72,
+      roughness: 0.48,
+      envMapIntensity: 0.9
+    });
+
+    const matCrimsonVelvet = new THREE.MeshStandardMaterial({
+      map: velvetTex,
+      roughness: 0.82,
+      metalness: 0.06,
+      side: THREE.DoubleSide
+    });
+
+    const matCrimsonFabric = new THREE.MeshStandardMaterial({
+      color: 0x7e141f,
+      roughness: 0.78,
+      metalness: 0.08
+    });
+
+    const matWood = new THREE.MeshStandardMaterial({
+      map: woodTex,
+      roughness: 0.78,
+      metalness: 0.05,
+      side: THREE.DoubleSide
+    });
+
+    const matDarkWood = new THREE.MeshStandardMaterial({
+      map: woodTex,
+      color: 0x806250,
+      roughness: 0.85,
+      metalness: 0.05,
+      side: THREE.DoubleSide
+    });
+
+    const matValveRed = new THREE.MeshStandardMaterial({
+      color: 0x9c1e1b,
+      roughness: 0.42,
+      metalness: 0.32
+    });
+
+    const matCable = new THREE.MeshStandardMaterial({
+      color: 0x8a7d68,
+      metalness: 0.65,
+      roughness: 0.45
+    });
+
+    const matAmberGlow = new THREE.MeshStandardMaterial({
+      color: 0xffc668,
+      emissive: 0xff9b28,
+      emissiveIntensity: 2.2,
+      roughness: 0.2,
+      metalness: 0.1
+    });
+
+    const matTealLens = new THREE.MeshStandardMaterial({
+      color: 0x74f5f5,
+      emissive: 0x26d8d8,
+      emissiveIntensity: 1.9,
+      roughness: 0.15,
+      metalness: 0.1
+    });
+
+    // =========================================================================
+    // 5. GRAND CIRCUS TENT INTERIOR (CANOPY DOME, SIDEWALLS, RIBS & TRUSSES)
+    // =========================================================================
+    function buildTentInterior() {
+      const tentGroup = new THREE.Group();
+
+      // 5a. Double-peaked interior canopy dome
+      const segTheta = 72;
+      const segR = 34;
+      const positions = [];
+      const uvs = [];
+      const indices = [];
+
+      for (let ir = 0; ir <= segR; ir++) {
+        const u = ir / segR;
+        const r = Math.max(0.08, u * R_TENT);
+        for (let it = 0; it <= segTheta; it++) {
+          const v = it / segTheta;
+          const theta = v * Math.PI * 2;
+          const x = Math.cos(theta) * r;
+          const z = Math.sin(theta) * r;
+          const y = canopyHeight(x, z);
+          positions.push(x, y, z);
+          uvs.push(v, u);
+        }
+      }
+
+      const stride = segTheta + 1;
+      for (let ir = 0; ir < segR; ir++) {
+        for (let it = 0; it < segTheta; it++) {
+          const a = ir * stride + it;
+          const b = a + 1;
+          const c = (ir + 1) * stride + it;
+          const d = c + 1;
+          // Inward/downward-facing winding toward tent interior
+          indices.push(a, d, b, a, c, d);
+        }
+      }
+
+      const canopyGeo = new THREE.BufferGeometry();
+      canopyGeo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+      canopyGeo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+      canopyGeo.setIndex(indices);
+      canopyGeo.computeVertexNormals();
+
+      const canopyMat = new THREE.MeshStandardMaterial({
+        map: canopyTex.map,
+        bumpMap: canopyTex.bumpMap,
+        bumpScale: 0.08,
+        roughness: 0.86,
+        metalness: 0.04,
+        side: THREE.DoubleSide
+      });
+      const canopyMesh = new THREE.Mesh(canopyGeo, canopyMat);
+      canopyMesh.receiveShadow = true;
+      tentGroup.add(canopyMesh);
+
+      // 5b. Enclosed circular pleated tent sidewall
+      const wallSegs = 96;
+      const wallGeo = new THREE.CylinderGeometry(R_TENT, R_TENT + 0.35, EAVE_Y + 0.2, wallSegs, 4, true);
+      const wPos = wallGeo.attributes.position;
+      for (let i = 0; i < wPos.count; i++) {
+        const vx = wPos.getX(i);
+        const vz = wPos.getZ(i);
+        const ang = Math.atan2(vz, vx);
+        const pleat = 0.14 * Math.sin(ang * 48);
+        const rr = Math.hypot(vx, vz) + pleat;
+        wPos.setX(i, Math.cos(ang) * rr);
+        wPos.setZ(i, Math.sin(ang) * rr);
+      }
+      wallGeo.computeVertexNormals();
+      const wallMat = new THREE.MeshStandardMaterial({
+        map: canopyTex.map,
+        bumpMap: canopyTex.bumpMap,
+        bumpScale: 0.05,
+        roughness: 0.88,
+        metalness: 0.04,
+        side: THREE.BackSide
+      });
+      const wallMesh = new THREE.Mesh(wallGeo, wallMat);
+      wallMesh.position.y = EAVE_Y * 0.5;
+      wallMesh.receiveShadow = true;
+      tentGroup.add(wallMesh);
+
+      // 5c. Scalloped crimson-and-gold interior eave valance
+      const valSegs = 96;
+      const valPos = [];
+      const valUvs = [];
+      const valIdx = [];
+      for (let i = 0; i <= valSegs; i++) {
+        const t = i / valSegs;
+        const a = t * Math.PI * 2;
+        const x = Math.cos(a) * (R_TENT - 0.35);
+        const z = Math.sin(a) * (R_TENT - 0.35);
+        const drop = 0.85 + 0.42 * Math.abs(Math.sin(a * 24));
+        valPos.push(x, EAVE_Y + 0.05, z);
+        valPos.push(x, EAVE_Y - drop, z);
+        valUvs.push(t * 16, 0, t * 16, 1);
+      }
+      for (let i = 0; i < valSegs; i++) {
+        const a = i * 2;
+        const b = a + 1;
+        const c = a + 2;
+        const d = a + 3;
+        valIdx.push(a, c, d, a, d, b);
+      }
+      const valGeo = new THREE.BufferGeometry();
+      valGeo.setAttribute('position', new THREE.Float32BufferAttribute(valPos, 3));
+      valGeo.setAttribute('uv', new THREE.Float32BufferAttribute(valUvs, 2));
+      valGeo.setIndex(valIdx);
+      valGeo.computeVertexNormals();
+      const valanceMesh = new THREE.Mesh(valGeo, matCrimsonVelvet);
+      tentGroup.add(valanceMesh);
+
+      // 5d. Heavy radial brass-and-iron support ribs hugging canopyHeight(x,z)
+      for (let i = 0; i < RIB_COUNT; i++) {
+        const theta = (i / RIB_COUNT) * Math.PI * 2;
+        const pts = [];
+        for (let s = 0; s <= 18; s++) {
+          const r = 0.9 + (s / 18) * (R_TENT - 1.15);
+          const x = Math.cos(theta) * r;
+          const z = Math.sin(theta) * r;
+          pts.push(new THREE.Vector3(x, canopyHeight(x, z) - 0.16, z));
+        }
+        const curve = new THREE.CatmullRomCurve3(pts);
+        const isMain = i % 2 === 0;
+        const ribGeo = new THREE.TubeGeometry(curve, 22, isMain ? 0.13 : 0.085, 7, false);
+        const rib = new THREE.Mesh(ribGeo, isMain ? matRivetedBrass : matDarkIron);
+        tentGroup.add(rib);
+
+        // Perimeter iron-and-brass quarter-pole column
+        const px = Math.cos(theta) * (R_TENT - 0.55);
+        const pz = Math.sin(theta) * (R_TENT - 0.55);
+        const col = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.14, 0.18, EAVE_Y + 0.1, 8),
+          isMain ? matRivetedBrass : matDarkIron
+        );
+        col.position.set(px, EAVE_Y * 0.5, pz);
+        tentGroup.add(col);
+
+        // Decorative brass eave bracket
+        const bracket = new THREE.Mesh(
+          new THREE.BoxGeometry(0.32, 0.72, 0.32),
+          matPolishedBrass
+        );
+        bracket.position.set(px, EAVE_Y - 0.32, pz);
+        bracket.rotation.y = -theta;
+        tentGroup.add(bracket);
+      }
+
+      // 5e. Concentric horizontal brass purlin tension rings
+      for (const ringR of [23.85, 17.6, 11.4]) {
+        const ringPts = [];
+        for (let i = 0; i <= 48; i++) {
+          const a = (i / 48) * Math.PI * 2;
+          const x = Math.cos(a) * ringR;
+          const z = Math.sin(a) * ringR;
+          ringPts.push(new THREE.Vector3(x, canopyHeight(x, z) - 0.24, z));
+        }
+        const pCurve = new THREE.CatmullRomCurve3(ringPts, true);
+        const purlin = new THREE.Mesh(
+          new THREE.TubeGeometry(pCurve, 72, ringR > 20 ? 0.18 : 0.11, 8, true),
+          ringR > 20 ? matDarkIron : matAntiqueBrass
+        );
+        tentGroup.add(purlin);
+      }
+
+      // 5f. Grand arched iron-and-brass ridge spine truss between the two king-poles
+      const ridgePts = [];
+      for (let i = 0; i <= 16; i++) {
+        const x = -POLE_X + (i / 16) * (POLE_X * 2);
+        ridgePts.push(new THREE.Vector3(x, canopyHeight(x, 0) - 0.45, 0));
+      }
+      const ridgeCurve = new THREE.CatmullRomCurve3(ridgePts);
+      const upperChord = new THREE.Mesh(
+        new THREE.TubeGeometry(ridgeCurve, 28, 0.18, 8, false),
+        matRivetedBrass
+      );
+      tentGroup.add(upperChord);
+
+      const lowerRidgePts = ridgePts.map((p) => new THREE.Vector3(p.x, p.y - 1.15, p.z));
+      const lowerChord = new THREE.Mesh(
+        new THREE.TubeGeometry(new THREE.CatmullRomCurve3(lowerRidgePts), 28, 0.13, 8, false),
+        matDarkIron
+      );
+      tentGroup.add(lowerChord);
+
+      // Vertical & diagonal truss struts between upper and lower ridge chords
+      for (let i = 1; i < 16; i++) {
+        const topP = ridgePts[i];
+        const botP = lowerRidgePts[i];
+        const strut = makeCylinderBetween(topP, botP, 0.055, matAntiqueBrass);
+        tentGroup.add(strut);
+        if (i < 15) {
+          const diag = makeCylinderBetween(
+            i % 2 === 0 ? topP : botP,
+            i % 2 === 0 ? lowerRidgePts[i + 1] : ridgePts[i + 1],
+            0.045,
+            matDarkIron
+          );
+          tentGroup.add(diag);
+        }
+      }
+
+      // Central brass oculus medallion
+      const oculusY = canopyHeight(0, 0) - 0.35;
+      const oculus = new THREE.Mesh(
+        new THREE.TorusGeometry(1.05, 0.16, 10, 24),
+        matPolishedBrass
+      );
+      oculus.rotation.x = Math.PI / 2;
+      oculus.position.set(0, oculusY, 0);
+      tentGroup.add(oculus);
+
+      scene.add(tentGroup);
+    }
+
+    // Utility: cylinder connecting two 3D points cleanly (guards against zero-length)
+    function makeCylinderBetween(pA, pB, radius, material, radialSegs = 8) {
+      const dir = new THREE.Vector3().subVectors(pB, pA);
+      const len = dir.length();
+      if (len < 1e-4) return new THREE.Group();
+      const mesh = new THREE.Mesh(
+        new THREE.CylinderGeometry(radius, radius, len, radialSegs),
+        material
+      );
+      mesh.position.addVectors(pA, pB).multiplyScalar(0.5);
+      mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.normalize());
+      return mesh;
+    }
+
+    // =========================================================================
+    // 6. SAWDUST CENTER RING, ORNATE RED-AND-BRASS CURB & PROPS
+    // =========================================================================
+    function buildCenterRing() {
+      const ringGroup = new THREE.Group();
+
+      // Main weathered timber arena floor
+      const floorMat = matDarkWood.clone();
+      floorMat.map = woodTex.clone();
+      floorMat.map.wrapS = THREE.RepeatWrapping;
+      floorMat.map.wrapT = THREE.RepeatWrapping;
+      floorMat.map.repeat.set(9, 9);
+      floorMat.map.needsUpdate = true;
+
+      const floor = new THREE.Mesh(
+        new THREE.CircleGeometry(R_TENT + 0.5, 64),
+        floorMat
+      );
+      floor.rotation.x = -Math.PI / 2;
+      floor.receiveShadow = true;
+      ringGroup.add(floor);
+
+      // Circular sawdust performance floor with subtle tactile mound
+      const sawGeo = new THREE.CylinderGeometry(RING_INNER_R + 0.12, RING_INNER_R + 0.15, 0.14, 64, 4);
+      const sPos = sawGeo.attributes.position;
+      for (let i = 0; i < sPos.count; i++) {
+        if (sPos.getY(i) > 0) {
+          const rr = Math.hypot(sPos.getX(i), sPos.getZ(i)) / RING_INNER_R;
+          sPos.setY(i, 0.08 + Math.max(0, 1 - rr * rr) * 0.08);
+        }
+      }
+      sawGeo.computeVertexNormals();
+      const sawMat = new THREE.MeshStandardMaterial({
+        map: sawdustTex.map,
+        bumpMap: sawdustTex.bumpMap,
+        bumpScale: 0.07,
+        roughness: 0.94,
+        metalness: 0.02
+      });
+      const sawdustMesh = new THREE.Mesh(sawGeo, sawMat);
+      sawdustMesh.receiveShadow = true;
+      ringGroup.add(sawdustMesh);
+
+      // Ornate red-and-brass circular ring curb (LatheGeometry profile)
+      const curbProfile = [
+        new THREE.Vector2(RING_INNER_R - 0.02, 0.0),
+        new THREE.Vector2(RING_INNER_R, 0.46),
+        new THREE.Vector2(RING_INNER_R + 0.12, 0.58),
+        new THREE.Vector2(RING_OUTER_R - 0.12, 0.58),
+        new THREE.Vector2(RING_OUTER_R, 0.46),
+        new THREE.Vector2(RING_OUTER_R + 0.04, 0.0)
+      ];
+      const curbGeo = new THREE.LatheGeometry(curbProfile, 72);
+      const curbMat = new THREE.MeshStandardMaterial({
+        color: 0x861520,
+        roughness: 0.55,
+        metalness: 0.12
+      });
+      const curbMesh = new THREE.Mesh(curbGeo, curbMat);
+      curbMesh.castShadow = true;
+      curbMesh.receiveShadow = true;
+      ringGroup.add(curbMesh);
+
+      // Gleaming top & bottom brass trim rings on the curb
+      for (const [rr, yy, tube] of [
+        [(RING_INNER_R + RING_OUTER_R) * 0.5, 0.59, 0.085],
+        [RING_INNER_R + 0.01, 0.47, 0.045],
+        [RING_OUTER_R - 0.01, 0.47, 0.045],
+        [RING_OUTER_R + 0.04, 0.08, 0.055],
+        [RING_INNER_R - 0.01, 0.12, 0.045]
+      ]) {
+        const trim = new THREE.Mesh(
+          new THREE.TorusGeometry(rr, tube, 10, 72),
+          matPolishedBrass
+        );
+        trim.rotation.x = Math.PI / 2;
+        trim.position.y = yy;
+        trim.castShadow = true;
+        ringGroup.add(trim);
+      }
+
+      // 24 decorative riveted brass curb bollards & relief plaques
+      const midR = (RING_INNER_R + RING_OUTER_R) * 0.5;
+      for (let i = 0; i < 24; i++) {
+        const a = (i / 24) * Math.PI * 2;
+        const bx = Math.cos(a) * midR;
+        const bz = Math.sin(a) * midR;
+
+        const post = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.085, 0.11, 0.22, 10),
+          matPolishedBrass
+        );
+        post.position.set(bx, 0.68, bz);
+        post.castShadow = true;
+        ringGroup.add(post);
+
+        const finial = new THREE.Mesh(
+          new THREE.SphereGeometry(0.095, 10, 8),
+          matPolishedBrass
+        );
+        finial.position.set(bx, 0.82, bz);
+        ringGroup.add(finial);
+
+        // Outer brass shield plaque
+        const plaque = new THREE.Mesh(
+          new THREE.BoxGeometry(0.06, 0.34, 0.42),
+          matRivetedBrass
+        );
+        plaque.position.set(Math.cos(a) * (RING_OUTER_R + 0.01), 0.28, Math.sin(a) * (RING_OUTER_R + 0.01));
+        plaque.rotation.y = -a;
+        ringGroup.add(plaque);
+      }
+
+      // Vintage circus performance pedestals & brass ringmaster podium inside/near ring
+      const createPedestal = (x, z, h, r) => {
+        const g = new THREE.Group();
+        const body = new THREE.Mesh(
+          new THREE.CylinderGeometry(r * 0.86, r, h, 18),
+          matCrimsonFabric
+        );
+        body.position.y = h * 0.5;
+        body.castShadow = true;
+        body.receiveShadow = true;
+        g.add(body);
+
+        const topRim = new THREE.Mesh(
+          new THREE.CylinderGeometry(r * 0.92, r * 0.92, 0.09, 18),
+          matPolishedBrass
+        );
+        topRim.position.y = h + 0.03;
+        topRim.castShadow = true;
+        g.add(topRim);
+
+        const baseRim = new THREE.Mesh(
+          new THREE.TorusGeometry(r * 0.98, 0.055, 8, 20),
+          matPolishedBrass
+        );
+        baseRim.rotation.x = Math.PI / 2;
+        baseRim.position.y = 0.06;
+        g.add(baseRim);
+
+        // Decorative brass vertical ribs
+        for (let k = 0; k < 6; k++) {
+          const ka = (k / 6) * Math.PI * 2;
+          const strip = new THREE.Mesh(
+            new THREE.BoxGeometry(0.05, h * 0.88, 0.05),
+            matPolishedBrass
+          );
+          strip.position.set(Math.cos(ka) * r * 0.93, h * 0.5, Math.sin(ka) * r * 0.93);
+          strip.rotation.y = -ka;
+          g.add(strip);
+        }
+        g.position.set(x, 0.1, z);
+        return g;
+      };
+
+      ringGroup.add(createPedestal(-4.4, -2.6, 0.95, 0.72));
+      ringGroup.add(createPedestal(4.5, -2.2, 0.78, 0.62));
+      ringGroup.add(createPedestal(-3.4, 3.6, 0.65, 0.56));
+
+      scene.add(ringGroup);
+    }
+
+    // =========================================================================
+    // 7. CURVED TIERED WOODEN BLEACHERS & VELVET-DRAPED ENTRANCE PORTAL
+    // =========================================================================
+    function buildBleachersAndEntrance() {
+      const group = new THREE.Group();
+
+      // Bleacher radial wedges wrapping around the circular arena.
+      // Angles use atan2(z, x):
+      //   -PI/2 is back (-Z, grand velvet performer entrance bay)
+      //   +1.22 rad (~70 deg) is front-right hero camera aisle (kept clear!)
+      const wedges = [
+        [-Math.PI * 0.34, Math.PI * 0.05],
+        [Math.PI * 0.11, Math.PI * 0.31],
+        [Math.PI * 0.46, Math.PI * 0.86],
+        [Math.PI * 0.92, Math.PI * 1.33]
+      ];
+
+      const tiers = 7;
+      const rStart = 13.3;
+      const tierDepth = 1.35;
+      const tierRise = 0.68;
+
+      for (const [aStart, aEnd] of wedges) {
+        const span = aEnd - aStart;
+        const segs = Math.max(8, Math.round(span * 14));
+
+        // Tiered wooden seats & risers
+        for (let t = 0; t < tiers; t++) {
+          const rIn = rStart + t * tierDepth;
+          const rOut = rIn + tierDepth;
+          const yTop = 0.52 + t * tierRise;
+
+          // Curved plank deck (custom arc ring extrusion via BufferGeometry)
+          const deck = buildArcStrip(rIn, rOut, yTop - 0.1, yTop, aStart, aEnd, segs, matWood);
+          deck.castShadow = true;
+          deck.receiveShadow = true;
+          group.add(deck);
+
+          // Wooden vertical riser face
+          const riser = buildArcStrip(rIn, rIn + 0.12, yTop - tierRise, yTop - 0.08, aStart, aEnd, segs, matDarkWood);
+          riser.receiveShadow = true;
+          group.add(riser);
+
+          // Bench backrest lip
+          const bench = buildArcStrip(rIn + 0.18, rIn + 0.62, yTop + 0.36, yTop + 0.45, aStart, aEnd, segs, matWood);
+          bench.castShadow = true;
+          group.add(bench);
+        }
+
+        // Front crimson velvet drape skirt along rStart
+        const skirt = buildArcStrip(rStart - 0.06, rStart + 0.02, 0.0, 1.05, aStart, aEnd, segs, matCrimsonVelvet);
+        group.add(skirt);
+
+        // Front brass handrail + stanchions
+        const railPts = [];
+        for (let i = 0; i <= segs; i++) {
+          const a = aStart + (i / segs) * span;
+          railPts.push(new THREE.Vector3(Math.cos(a) * (rStart - 0.05), 1.25, Math.sin(a) * (rStart - 0.05)));
+        }
+        const railCurve = new THREE.CatmullRomCurve3(railPts);
+        group.add(new THREE.Mesh(new THREE.TubeGeometry(railCurve, segs * 2, 0.055, 8, false), matPolishedBrass));
+
+        const postCount = Math.max(3, Math.round(span * 5));
+        for (let i = 0; i <= postCount; i++) {
+          const a = aStart + (i / postCount) * span;
+          const px = Math.cos(a) * (rStart - 0.05);
+          const pz = Math.sin(a) * (rStart - 0.05);
+          const st = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.065, 1.28, 8), matAntiqueBrass);
+          st.position.set(px, 0.64, pz);
+          group.add(st);
+
+          // Glowing vintage brass aisle lantern on end posts of each wedge
+          if (i === 0 || i === postCount) {
+            const lanternY = 1.48;
+            const globe = new THREE.Mesh(new THREE.SphereGeometry(0.14, 10, 8), matAmberGlow);
+            globe.position.set(px, lanternY, pz);
+            group.add(globe);
+            const cap = new THREE.Mesh(new THREE.ConeGeometry(0.2, 0.16, 8), matPolishedBrass);
+            cap.position.set(px, lanternY + 0.16, pz);
+            group.add(cap);
+          }
+        }
+
+        // Iron under-structure support columns
+        for (const aSide of [aStart + 0.03, aEnd - 0.03]) {
+          for (let t = 1; t < tiers; t += 2) {
+            const rr = rStart + t * tierDepth + 0.5;
+            const hh = 0.45 + t * tierRise;
+            const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.09, hh, 6), matDarkIron);
+            leg.position.set(Math.cos(aSide) * rr, hh * 0.5, Math.sin(aSide) * rr);
+            group.add(leg);
+          }
+        }
+      }
+
+      // -----------------------------------------------------------------------
+      // Grand Velvet-Draped Performer Entrance Portal at the back (z = -13.6)
+      // -----------------------------------------------------------------------
+      const portal = new THREE.Group();
+      portal.position.set(0, 0, -13.6);
+
+      // Twin massive riveted-brass entrance columns
+      for (const sx of [-4.1, 4.1]) {
+        const plinth = new THREE.Mesh(new THREE.BoxGeometry(1.45, 0.9, 1.45), matDarkIron);
+        plinth.position.set(sx, 0.45, 0);
+        portal.add(plinth);
+
+        const col = new THREE.Mesh(new THREE.CylinderGeometry(0.46, 0.54, 7.6, 14), matRivetedBrass);
+        col.position.set(sx, 4.25, 0);
+        col.castShadow = true;
+        portal.add(col);
+
+        for (const cy of [1.2, 4.2, 7.4]) {
+          const collar = new THREE.Mesh(new THREE.TorusGeometry(0.54, 0.09, 8, 16), matPolishedBrass);
+          collar.rotation.x = Math.PI / 2;
+          collar.position.set(sx, cy, 0);
+          portal.add(collar);
+        }
+
+        // Tall glowing brass gas-lamp globe atop each entrance column
+        const lampBase = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.34, 0.45, 10), matPolishedBrass);
+        lampBase.position.set(sx, 8.2, 0);
+        portal.add(lampBase);
+        const lampGlobe = new THREE.Mesh(new THREE.SphereGeometry(0.36, 14, 12), matAmberGlow);
+        lampGlobe.position.set(sx, 8.68, 0);
+        portal.add(lampGlobe);
+      }
+
+      // Arched brass lintel & marquee sign ("LE CIRQUE MÉCANIQUE")
+      const headerBeam = new THREE.Mesh(new THREE.BoxGeometry(9.6, 0.55, 1.15), matRivetedBrass);
+      headerBeam.position.set(0, 7.9, 0);
+      portal.add(headerBeam);
+
+      const signFrame = new THREE.Mesh(new THREE.BoxGeometry(8.5, 2.25, 0.42), matPolishedBrass);
+      signFrame.position.set(0, 8.85, 0.15);
+      portal.add(signFrame);
+
+      const signFace = new THREE.Mesh(
+        new THREE.PlaneGeometry(8.1, 1.92),
+        new THREE.MeshStandardMaterial({
+          map: bannerTex,
+          emissiveMap: bannerTex,
+          emissive: 0xffd28a,
+          emissiveIntensity: 0.42,
+          roughness: 0.45,
+          metalness: 0.2
+        })
+      );
+      signFace.position.set(0, 8.85, 0.38);
+      portal.add(signFace);
+
+      // Sweeping parted velvet entrance curtains (left & right sculpted draped panels)
+      for (const side of [-1, 1]) {
+        const cGeo = new THREE.PlaneGeometry(3.9, 7.65, 18, 22);
+        const pos = cGeo.attributes.position;
+        for (let i = 0; i < pos.count; i++) {
+          const lx = pos.getX(i); // -1.95..+1.95
+          const ly = pos.getY(i); // -3.82..+3.82
+          const ny = (ly + 3.825) / 7.65; // 0 bottom .. 1 top
+          const nx = (lx + 1.95) / 3.9; // 0 left .. 1 right
+          const innerFactor = side < 0 ? nx : 1 - nx; // 1 on center opening edge
+          // Dramatic Victorian tie-back curve pulling inward edge toward the pillar
+          const pinch = Math.exp(-Math.pow((ny - 0.38) / 0.28, 2));
+          const sweepX = -side * innerFactor * pinch * 1.65;
+          const drapeZ = Math.sin(nx * Math.PI * 7) * 0.26 + pinch * innerFactor * 0.35;
+          pos.setX(i, lx + sweepX);
+          pos.setZ(i, drapeZ);
+        }
+        cGeo.computeVertexNormals();
+        const curtain = new THREE.Mesh(cGeo, matCrimsonVelvet);
+        curtain.position.set(side * 2.05, 3.82, 0.08);
+        curtain.castShadow = true;
+        portal.add(curtain);
+
+        // Golden braided tie-back cord & tassel
+        const tie = new THREE.Mesh(new THREE.TorusGeometry(0.42, 0.065, 8, 18), matPolishedBrass);
+        tie.position.set(side * 3.45, 2.9, 0.12);
+        tie.rotation.y = Math.PI * 0.35 * side;
+        portal.add(tie);
+      }
+
+      // Upper velvet swag valance across the archway top
+      const swag = new THREE.Mesh(new THREE.CylinderGeometry(0.55, 0.65, 8.2, 12, 1, false, 0, Math.PI), matCrimsonVelvet);
+      swag.rotation.z = Math.PI / 2;
+      swag.position.set(0, 7.35, 0.28);
+      portal.add(swag);
+
+      // Warm backlit mystery passage behind the parted curtains
+      const tunnelWall = new THREE.Mesh(
+        new THREE.CylinderGeometry(4.4, 4.4, 8.0, 20, 1, true, Math.PI * 0.1, Math.PI * 0.8),
+        new THREE.MeshStandardMaterial({
+          color: 0x3b1214,
+          emissive: 0x5c220c,
+          emissiveIntensity: 0.45,
+          roughness: 0.9,
+          side: THREE.BackSide
+        })
+      );
+      tunnelWall.position.set(0, 4.0, -3.2);
+      portal.add(tunnelWall);
+
+      // Subtle glowing silhouette gear wheel inside the backstage corridor
+      const backGear = createGearMesh(1.9, 0.22, 18, matAntiqueBrass);
+      backGear.position.set(0, 4.2, -5.8);
+      portal.add(backGear);
+      animatedGears.push({ mesh: backGear, speed: 0.18, axis: 'z' });
+
+      group.add(portal);
+      scene.add(group);
+    }
+
+    // Helper: curved solid arc wedge prism between rIn..rOut, yBot..yTop, aStart..aEnd
+    function buildArcStrip(rIn, rOut, yBot, yTop, aStart, aEnd, segs, material) {
+      const positions = [];
+      const uvs = [];
+      const indices = [];
+
+      const pushQuad = (a, b, c, d, u0, u1) => {
+        const base = positions.length / 3;
+        positions.push(...a, ...b, ...c, ...d);
+        uvs.push(u0, 0, u1, 0, u1, 1, u0, 1);
+        indices.push(base, base + 1, base + 2, base, base + 2, base + 3);
+      };
+
+      for (let i = 0; i < segs; i++) {
+        const t0 = i / segs;
+        const t1 = (i + 1) / segs;
+        const a0 = aStart + t0 * (aEnd - aStart);
+        const a1 = aStart + t1 * (aEnd - aStart);
+        const c0 = Math.cos(a0), s0 = Math.sin(a0);
+        const c1 = Math.cos(a1), s1 = Math.sin(a1);
+
+        const inB0 = [c0 * rIn, yBot, s0 * rIn];
+        const inB1 = [c1 * rIn, yBot, s1 * rIn];
+        const inT0 = [c0 * rIn, yTop, s0 * rIn];
+        const inT1 = [c1 * rIn, yTop, s1 * rIn];
+        const outT0 = [c0 * rOut, yTop, s0 * rOut];
+        const outT1 = [c1 * rOut, yTop, s1 * rOut];
+
+        const outB0 = [c0 * rOut, yBot, s0 * rOut];
+        const outB1 = [c1 * rOut, yBot, s1 * rOut];
+
+        const u0 = t0 * 6;
+        const u1 = t1 * 6;
+
+        // Top surface (normal +Y upward)
+        pushQuad(inT0, inT1, outT1, outT0, u0, u1);
+        // Inner front face (normal inward toward arena center)
+        pushQuad(inB0, inB1, inT1, inT0, u0, u1);
+        // Side end caps at wedge boundaries so aisle edges are solid
+        if (i === 0) {
+          pushQuad(inB0, inT0, outT0, outB0, 0, 1);
+        }
+        if (i === segs - 1) {
+          pushQuad(inB1, outB1, outT1, inT1, 0, 1);
+        }
+      }
+
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+      geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+      geo.setIndex(indices);
+      geo.computeVertexNormals();
+      return new THREE.Mesh(geo, material);
+    }
+
+    // =========================================================================
+    // 8. PROCEDURAL INTERLOCKING CLOCKWORK GEARS, KING-POLES, CATWALKS & PIPES
+    // =========================================================================
+    const animatedGears = [];
+    const animatedCounterweights = [];
+    const steamEmitters = [];
+
+    function createGearMesh(pitchRadius, thickness, teeth, material) {
+      const shape = new THREE.Shape();
+      const addendum = Math.min(pitchRadius * 0.14, 0.24);
+      const dedendum = Math.min(pitchRadius * 0.12, 0.2);
+      const rOuter = pitchRadius + addendum;
+      const rRoot = Math.max(0.2, pitchRadius - dedendum);
+
+      for (let i = 0; i < teeth; i++) {
+        const a0 = (i / teeth) * Math.PI * 2;
+        const step = (Math.PI * 2) / teeth;
+        const a1 = a0 + step * 0.18;
+        const a2 = a0 + step * 0.34;
+        const a3 = a0 + step * 0.62;
+        const a4 = a0 + step * 0.78;
+
+        const p0x = Math.cos(a0) * rRoot, p0y = Math.sin(a0) * rRoot;
+        if (i === 0) shape.moveTo(p0x, p0y);
+        else shape.lineTo(p0x, p0y);
+        shape.lineTo(Math.cos(a1) * rRoot, Math.sin(a1) * rRoot);
+        shape.lineTo(Math.cos(a2) * rOuter, Math.sin(a2) * rOuter);
+        shape.lineTo(Math.cos(a3) * rOuter, Math.sin(a3) * rOuter);
+        shape.lineTo(Math.cos(a4) * rRoot, Math.sin(a4) * rRoot);
+      }
+      shape.closePath();
+
+      // Cutout spokes for authentic Victorian clockwork silhouette
+      const holeRInner = Math.max(0.16, rRoot * 0.28);
+      const holeROuter = Math.max(holeRInner + 0.08, rRoot * 0.78);
+      if (rRoot > 0.42) {
+        const spokes = teeth >= 16 ? 6 : 5;
+        const spokeGap = (Math.PI * 2) / spokes;
+        for (let s = 0; s < spokes; s++) {
+          const sa0 = s * spokeGap + 0.16;
+          const sa1 = (s + 1) * spokeGap - 0.16;
+          if (sa1 > sa0 + 0.08) {
+            const hole = new THREE.Path();
+            hole.absarc(0, 0, holeROuter, sa0, sa1, false);
+            hole.absarc(0, 0, holeRInner, sa1, sa0, true);
+            hole.closePath();
+            shape.holes.push(hole);
+          }
+        }
+      }
+
+      const geo = new THREE.ExtrudeGeometry(shape, {
+        depth: thickness,
+        bevelEnabled: true,
+        bevelSegments: 2,
+        steps: 1,
+        bevelSize: Math.min(0.03, thickness * 0.15),
+        bevelThickness: Math.min(0.03, thickness * 0.15)
+      });
+      geo.translate(0, 0, -thickness * 0.5);
+
+      const gearGroup = new THREE.Group();
+      const body = new THREE.Mesh(geo, material);
+      body.castShadow = true;
+      gearGroup.add(body);
+
+      // Central brass axle boss
+      const hub = new THREE.Mesh(
+        new THREE.CylinderGeometry(holeRInner * 0.85, holeRInner * 0.92, thickness * 1.7, 12),
+        matPolishedBrass
+      );
+      hub.rotation.x = Math.PI / 2;
+      gearGroup.add(hub);
+
+      return gearGroup;
+    }
+
+    function createPressureValve(pos, rotY) {
+      const g = new THREE.Group();
+      g.position.copy(pos);
+      g.rotation.y = rotY;
+
+      // Brass gauge housing bezel
+      const bezel = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.28, 0.3, 0.14, 18),
+        matPolishedBrass
+      );
+      bezel.rotation.x = Math.PI / 2;
+      g.add(bezel);
+
+      // Glowing amber backlit pressure dial
+      const dial = new THREE.Mesh(
+        new THREE.CircleGeometry(0.24, 18),
+        new THREE.MeshStandardMaterial({
+          map: gaugeTex,
+          emissiveMap: gaugeTex,
+          emissive: 0xffa638,
+          emissiveIntensity: 1.45,
+          roughness: 0.25
+        })
+      );
+      dial.position.z = 0.075;
+      g.add(dial);
+
+      // Red spoked cast-iron valve handwheel beside gauge
+      const wheelGroup = new THREE.Group();
+      wheelGroup.position.set(0.38, -0.18, 0.08);
+      const rim = new THREE.Mesh(new THREE.TorusGeometry(0.22, 0.032, 8, 18), matValveRed);
+      wheelGroup.add(rim);
+      for (let i = 0; i < 4; i++) {
+        const spoke = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, 0.42, 6), matValveRed);
+        spoke.rotation.z = (i / 4) * Math.PI;
+        wheelGroup.add(spoke);
+      }
+      g.add(wheelGroup);
+
+      // Glowing amber glass pressure sight-tube
+      const tube = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.055, 0.55, 10), matAmberGlow);
+      tube.position.set(-0.36, -0.12, 0.04);
+      g.add(tube);
+
+      return g;
+    }
+
+    function buildKingPolesAndMachinery() {
+      const group = new THREE.Group();
+      const peakH = canopyHeight(POLE_X, 0);
+
+      for (const side of [-1, 1]) {
+        const px = side * POLE_X;
+        const poleGroup = new THREE.Group();
+        poleGroup.position.set(px, 0, 0);
+
+        // Heavy bolted octagonal cast-iron & brass plinth base
+        const base1 = new THREE.Mesh(new THREE.CylinderGeometry(1.22, 1.42, 0.55, 8), matDarkIron);
+        base1.position.y = 0.275;
+        base1.castShadow = true;
+        base1.receiveShadow = true;
+        poleGroup.add(base1);
+
+        const base2 = new THREE.Mesh(new THREE.CylinderGeometry(0.86, 1.12, 0.9, 8), matRivetedBrass);
+        base2.position.y = 0.95;
+        base2.castShadow = true;
+        poleGroup.add(base2);
+
+        // 8 radial iron gusset fins bolting plinth to floor
+        for (let i = 0; i < 8; i++) {
+          const a = (i / 8) * Math.PI * 2;
+          const fin = new THREE.Mesh(new THREE.BoxGeometry(0.12, 1.05, 0.48), matDarkIron);
+          fin.position.set(Math.cos(a) * 0.95, 0.65, Math.sin(a) * 0.95);
+          fin.rotation.y = -a + Math.PI / 2;
+          poleGroup.add(fin);
+        }
+
+        // Main towering riveted brass king-pole shaft
+        const shaft = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.36, 0.56, peakH, 20, 6),
+          matRivetedBrass
+        );
+        shaft.position.y = peakH * 0.5;
+        shaft.castShadow = true;
+        shaft.receiveShadow = true;
+        poleGroup.add(shaft);
+
+        // Periodic bolted brass collar rings up the king-pole
+        for (let cy = 2.2; cy < peakH - 0.8; cy += 2.6) {
+          const t = cy / peakH;
+          const cr = THREE.MathUtils.lerp(0.57, 0.38, t);
+          const collar = new THREE.Mesh(new THREE.CylinderGeometry(cr + 0.08, cr + 0.08, 0.24, 16), matPolishedBrass);
+          collar.position.y = cy;
+          poleGroup.add(collar);
+        }
+
+        // Ornate Victorian peak crown ring at top of king-pole
+        const crown = new THREE.Mesh(new THREE.TorusGeometry(0.95, 0.14, 10, 20), matPolishedBrass);
+        crown.rotation.x = Math.PI / 2;
+        crown.position.y = peakH - 0.75;
+        poleGroup.add(crown);
+
+        // ---------------------------------------------------------------------
+        // Interlocking Clockwork Winch Gear Train mounted to King-Pole
+        // ---------------------------------------------------------------------
+        const gearCluster = new THREE.Group();
+        // Face slightly toward the center & hero camera so gears are prominent
+        gearCluster.position.set(-side * 0.55, 4.1, 0.52);
+        gearCluster.rotation.y = side < 0 ? 0.35 : -0.35;
+
+        // Cast-iron gearbox mounting bracket
+        const chassis = new THREE.Mesh(new THREE.BoxGeometry(0.6, 3.6, 0.38), matDarkIron);
+        chassis.position.set(0.3 * side, 0.0, -0.25);
+        gearCluster.add(chassis);
+
+        // Three mathematically meshing gears (distances = r1 + r2, speeds inverse to teeth)
+        const r1 = 1.05, t1 = 20;
+        const r2 = 0.63, t2 = 12;
+        const r3 = 0.84, t3 = 16;
+
+        const g1 = createGearMesh(r1, 0.2, t1, matPolishedBrass);
+        g1.position.set(0, 0, 0.05);
+        gearCluster.add(g1);
+
+        const ang12 = side < 0 ? 0.72 : Math.PI - 0.72;
+        const dist12 = r1 + r2 + 0.06;
+        const g2 = createGearMesh(r2, 0.22, t2, matCopper);
+        g2.position.set(Math.cos(ang12) * dist12, Math.sin(ang12) * dist12, 0.08);
+        g2.rotation.z = Math.PI / t2; // Mesh teeth
+        gearCluster.add(g2);
+
+        const ang13 = side < 0 ? -0.88 : Math.PI + 0.88;
+        const dist13 = r1 + r3 + 0.06;
+        const g3 = createGearMesh(r3, 0.18, t3, matAntiqueBrass);
+        g3.position.set(Math.cos(ang13) * dist13, Math.sin(ang13) * dist13, 0.04);
+        g3.rotation.z = Math.PI / t3;
+        gearCluster.add(g3);
+
+        // Secondary high-altitude winch gear near the aerial platform (y = 12.6)
+        const gHigh = createGearMesh(0.88, 0.18, 16, matPolishedBrass);
+        gHigh.position.set(-side * 0.62, 12.6, 0.42);
+        poleGroup.add(gHigh);
+
+        const baseSpeed = side < 0 ? 0.42 : -0.38;
+        animatedGears.push(
+          { mesh: g1, speed: baseSpeed, axis: 'z' },
+          { mesh: g2, speed: -baseSpeed * (t1 / t2), axis: 'z' },
+          { mesh: g3, speed: -baseSpeed * (t1 / t3), axis: 'z' },
+          { mesh: gHigh, speed: baseSpeed * 0.85, axis: 'z' }
+        );
+
+        // Cable winch drum & bobbing brass counterweight
+        const drum = new THREE.Mesh(new THREE.CylinderGeometry(0.36, 0.36, 0.78, 14), matCopper);
+        drum.rotation.z = Math.PI / 2;
+        drum.position.set(0, 1.55, -0.05);
+        gearCluster.add(drum);
+
+        const weight = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.28, 0.82, 10), matRivetedBrass);
+        weight.position.set(px - side * 1.15, 7.6, -0.75);
+        group.add(weight);
+        animatedCounterweights.push({ mesh: weight, baseY: 7.6, phase: side < 0 ? 0 : Math.PI });
+
+        const cwCable = makeCylinderBetween(
+          new THREE.Vector3(px - side * 1.15, 14.0, -0.75),
+          new THREE.Vector3(px - side * 1.15, 2.2, -0.75),
+          0.024,
+          matCable,
+          6
+        );
+        group.add(cwCable);
+
+        poleGroup.add(gearCluster);
+
+        // ---------------------------------------------------------------------
+        // Copper Steam Pipes Climbing Each King-Pole + Glowing Amber Valves
+        // ---------------------------------------------------------------------
+        const pipePts1 = [
+          new THREE.Vector3(side * 0.9, 0.0, 0.45),
+          new THREE.Vector3(side * 0.78, 2.4, 0.58),
+          new THREE.Vector3(side * 0.65, 5.2, 0.72),
+          new THREE.Vector3(side * 0.62, 9.0, 0.55),
+          new THREE.Vector3(side * 0.58, 13.8, 0.48),
+          new THREE.Vector3(-side * 0.4, 14.5, 0.45)
+        ];
+        const pipe1 = new THREE.Mesh(
+          new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pipePts1), 36, 0.125, 10, false),
+          matCopper
+        );
+        pipe1.castShadow = true;
+        poleGroup.add(pipe1);
+
+        const pipePts2 = [
+          new THREE.Vector3(-side * 0.85, 0.0, -0.58),
+          new THREE.Vector3(-side * 0.75, 3.6, -0.68),
+          new THREE.Vector3(-side * 0.64, 8.4, -0.62),
+          new THREE.Vector3(-side * 0.55, 13.6, -0.58)
+        ];
+        const pipe2 = new THREE.Mesh(
+          new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pipePts2), 28, 0.095, 8, false),
+          matCopper
+        );
+        poleGroup.add(pipe2);
+
+        // Brass pipe flange collars
+        for (const fy of [2.4, 5.2, 9.0, 12.6]) {
+          const flange = new THREE.Mesh(new THREE.TorusGeometry(0.165, 0.04, 8, 12), matPolishedBrass);
+          flange.rotation.x = Math.PI / 2;
+          flange.position.set(side * 0.68, fy, 0.62);
+          poleGroup.add(flange);
+        }
+
+        // Glowing amber pressure valves mounted at visible heights
+        const valveLow = createPressureValve(
+          new THREE.Vector3(-side * 0.35, 2.75, 0.78),
+          side < 0 ? 0.3 : -0.3
+        );
+        poleGroup.add(valveLow);
+
+        const valveMid = createPressureValve(
+          new THREE.Vector3(side * 0.65, 5.45, 0.76),
+          side < 0 ? 0.5 : -0.5
+        );
+        poleGroup.add(valveMid);
+
+        // Register world-space steam relief valve emitters
+        steamEmitters.push(
+          new THREE.Vector3(px - side * 0.25, 3.1, 0.85),
+          new THREE.Vector3(px + side * 0.72, 5.7, 0.82),
+          new THREE.Vector3(px - side * 0.55, 12.7, 0.65)
+        );
+
+        // Circular riveted-brass maintenance gallery around king-pole at y = 14.2
+        const galDeck = new THREE.Mesh(
+          new THREE.CylinderGeometry(1.75, 1.65, 0.22, 16),
+          matDarkIron
+        );
+        galDeck.position.y = 14.2;
+        poleGroup.add(galDeck);
+
+        const galRail = new THREE.Mesh(new THREE.TorusGeometry(1.72, 0.048, 8, 24), matPolishedBrass);
+        galRail.rotation.x = Math.PI / 2;
+        galRail.position.y = 15.25;
+        poleGroup.add(galRail);
+
+        const galMidRail = new THREE.Mesh(new THREE.TorusGeometry(1.72, 0.032, 8, 24), matAntiqueBrass);
+        galMidRail.rotation.x = Math.PI / 2;
+        galMidRail.position.y = 14.75;
+        poleGroup.add(galMidRail);
+
+        for (let k = 0; k < 8; k++) {
+          const ka = (k / 8) * Math.PI * 2;
+          const post = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.035, 1.05, 6), matPolishedBrass);
+          post.position.set(Math.cos(ka) * 1.72, 14.72, Math.sin(ka) * 1.72);
+          poleGroup.add(post);
+        }
+
+        // Iron vertical access ladder climbing up the outer side of the king-pole
+        const ladderX = side * 0.72;
+        for (const lz of [-0.22, 0.22]) {
+          const rail = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 14.2, 6), matDarkIron);
+          rail.position.set(ladderX, 7.1, lz);
+          poleGroup.add(rail);
+        }
+        for (let ry = 0.6; ry < 14.0; ry += 0.45) {
+          const rung = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.016, 0.46, 6), matAntiqueBrass);
+          rung.rotation.x = Math.PI / 2;
+          rung.position.set(ladderX, ry, 0);
+          poleGroup.add(rung);
+        }
+
+        group.add(poleGroup);
+      }
+
+      // -----------------------------------------------------------------------
+      // Overhead Brass Catwalks Spanning Between the King-Poles (y = 14.2 m)
+      // Offset to z = -2.65 and z = +2.65 to frame the trapeze rigging cleanly
+      // -----------------------------------------------------------------------
+      for (const cz of [-2.65, 2.65]) {
+        const spanLen = POLE_X * 2 - 1.2;
+        const catGroup = new THREE.Group();
+        catGroup.position.set(0, 14.2, cz);
+
+        // Grated iron-and-brass deck girder
+        const deck = new THREE.Mesh(new THREE.BoxGeometry(spanLen, 0.16, 1.05), matDarkIron);
+        catGroup.add(deck);
+
+        // Side brass trim beams
+        for (const sz of [-0.54, 0.54]) {
+          const trim = new THREE.Mesh(new THREE.BoxGeometry(spanLen, 0.24, 0.07), matRivetedBrass);
+          trim.position.set(0, 0.02, sz);
+          catGroup.add(trim);
+
+          // Upper & middle brass safety handrails
+          const topRail = new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.036, spanLen, 8), matPolishedBrass);
+          topRail.rotation.z = Math.PI / 2;
+          topRail.position.set(0, 1.04, sz);
+          catGroup.add(topRail);
+
+          const midRail = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.024, spanLen, 6), matAntiqueBrass);
+          midRail.rotation.z = Math.PI / 2;
+          midRail.position.set(0, 0.56, sz);
+          catGroup.add(midRail);
+
+          // Vertical stanchions along catwalk
+          for (let sx = -spanLen * 0.5; sx <= spanLen * 0.5 + 0.01; sx += 1.6) {
+            const p = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.028, 1.06, 6), matPolishedBrass);
+            p.position.set(sx, 0.52, sz);
+            catGroup.add(p);
+          }
+        }
+
+        // Overhead copper steam conduit running underneath each catwalk
+        const mainPipe = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.095, 0.095, spanLen + 1.2, 10),
+          matCopper
+        );
+        mainPipe.rotation.z = Math.PI / 2;
+        mainPipe.position.set(0, -0.22, cz > 0 ? -0.28 : 0.28);
+        catGroup.add(mainPipe);
+
+        // Cross-bridges connecting catwalk ends to king-pole galleries
+        for (const side of [-1, 1]) {
+          const bridge = makeCylinderBetween(
+            new THREE.Vector3(side * (POLE_X - 0.6), 0, 0),
+            new THREE.Vector3(side * POLE_X, 0, -cz * 0.72),
+            0.12,
+            matRivetedBrass
+          );
+          catGroup.add(bridge);
+        }
+
+        group.add(catGroup);
+      }
+
+      scene.add(group);
+    }
+
+    // =========================================================================
+    // 9. WARM VINTAGE STRING-BULB FESTOONS (INSTANCED FOR 60 FPS)
+    // =========================================================================
+    const bulbGlowSprites = [];
+
+    function buildStringLights() {
+      const festoonGroup = new THREE.Group();
+      const bulbPositions = [];
+
+      const addFestoon = (pA, pB, sag, count) => {
+        const pts = [];
+        for (let i = 0; i <= 16; i++) {
+          const t = i / 16;
+          const p = new THREE.Vector3().lerpVectors(pA, pB, t);
+          p.y -= Math.sin(t * Math.PI) * sag;
+          pts.push(p);
+        }
+        const curve = new THREE.CatmullRomCurve3(pts);
+        const wire = new THREE.Mesh(new THREE.TubeGeometry(curve, 18, 0.022, 5, false), matDarkIron);
+        festoonGroup.add(wire);
+
+        for (let b = 1; b < count; b++) {
+          const p = curve.getPoint(b / count);
+          bulbPositions.push(p);
+        }
+      };
+
+      // Radial festoons swooping from both king-pole upper rings out to perimeter eave ribs
+      const poleTopL = new THREE.Vector3(-POLE_X, 17.5, 0);
+      const poleTopR = new THREE.Vector3(POLE_X, 17.5, 0);
+      for (let i = 0; i < 16; i++) {
+        const a = (i / 16) * Math.PI * 2;
+        const rim = new THREE.Vector3(Math.cos(a) * (R_TENT - 0.9), EAVE_Y - 0.35, Math.sin(a) * (R_TENT - 0.9));
+        const anchor = Math.cos(a) < 0 ? poleTopL : poleTopR;
+        addFestoon(anchor, rim, 1.55, 8);
+      }
+
+      // Swooping festoons linking the two king-poles along both sides of the aerial stage
+      addFestoon(new THREE.Vector3(-POLE_X, 15.3, -2.65), new THREE.Vector3(POLE_X, 15.3, -2.65), 1.35, 11);
+      addFestoon(new THREE.Vector3(-POLE_X, 15.3, 2.65), new THREE.Vector3(POLE_X, 15.3, 2.65), 1.35, 11);
+
+      // Perimeter eave garland swags
+      for (let i = 0; i < 12; i++) {
+        const a0 = (i / 12) * Math.PI * 2;
+        const a1 = ((i + 1) / 12) * Math.PI * 2;
+        const p0 = new THREE.Vector3(Math.cos(a0) * (R_TENT - 1.1), EAVE_Y - 0.55, Math.sin(a0) * (R_TENT - 1.1));
+        const p1 = new THREE.Vector3(Math.cos(a1) * (R_TENT - 1.1), EAVE_Y - 0.55, Math.sin(a1) * (R_TENT - 1.1));
+        addFestoon(p0, p1, 0.95, 6);
+      }
+
+      // Instanced Edison glass bulbs & brass sockets
+      const bulbGeo = new THREE.SphereGeometry(0.115, 8, 6);
+      const bulbMat = new THREE.MeshBasicMaterial({ color: 0xffe4a0 });
+      const socketGeo = new THREE.CylinderGeometry(0.045, 0.06, 0.12, 6);
+
+      const instBulbs = new THREE.InstancedMesh(bulbGeo, bulbMat, bulbPositions.length);
+      const instSockets = new THREE.InstancedMesh(socketGeo, matPolishedBrass, bulbPositions.length);
+      const dummy = new THREE.Object3D();
+
+      const haloMat = new THREE.SpriteMaterial({
+        map: warmGlowTex,
+        color: 0xffc66e,
+        transparent: true,
+        opacity: 0.58,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false
+      });
+
+      bulbPositions.forEach((p, idx) => {
+        dummy.position.set(p.x, p.y - 0.14, p.z);
+        dummy.scale.set(1, 1.25, 1);
+        dummy.updateMatrix();
+        instBulbs.setMatrixAt(idx, dummy.matrix);
+
+        dummy.position.set(p.x, p.y - 0.03, p.z);
+        dummy.scale.set(1, 1, 1);
+        dummy.updateMatrix();
+        instSockets.setMatrixAt(idx, dummy.matrix);
+
+        // Add soft additive glow halos on every 2nd bulb for warm atmosphere
+        if (idx % 2 === 0) {
+          const sprite = new THREE.Sprite(haloMat);
+          sprite.position.set(p.x, p.y - 0.14, p.z);
+          sprite.scale.set(0.88, 0.88, 1);
+          festoonGroup.add(sprite);
+          bulbGlowSprites.push({ sprite, phase: idx * 0.73 });
+        }
+      });
+
+      festoonGroup.add(instBulbs);
+      festoonGroup.add(instSockets);
+      scene.add(festoonGroup);
+    }
+
+    // =========================================================================
+    // 10. TRAPEZE RIGGING, PLATFORMS, SAFETY NET & ARTICULATED ACROBATS
+    // =========================================================================
+    let flyerRig = null;
+    let catcherRig = null;
+
+    function buildTrapezePlatform(xPos, yPos, faceDir) {
+      const g = new THREE.Group();
+      g.position.set(xPos, yPos, 0);
+
+      // Riveted brass & timber launch board
+      const deck = new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.16, 1.75), matWood);
+      deck.castShadow = true;
+      g.add(deck);
+
+      const frame = new THREE.Mesh(new THREE.BoxGeometry(2.22, 0.22, 1.88), matRivetedBrass);
+      frame.position.y = -0.04;
+      g.add(frame);
+
+      // Diagonal brass knee braces back to the king-pole
+      for (const bz of [-0.72, 0.72]) {
+        const brace = makeCylinderBetween(
+          new THREE.Vector3(faceDir * 0.9, -0.1, bz),
+          new THREE.Vector3(-faceDir * 1.15, -2.1, bz * 0.4),
+          0.065,
+          matAntiqueBrass
+        );
+        g.add(brace);
+      }
+
+      // Back & side brass safety rails (front edge facing arena stays open for leaps!)
+      const backX = -faceDir * 0.98;
+      for (const sz of [-0.82, 0.82]) {
+        const post = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.036, 1.05, 6), matPolishedBrass);
+        post.position.set(backX, 0.52, sz);
+        g.add(post);
+
+        const sideRail = makeCylinderBetween(
+          new THREE.Vector3(backX, 1.0, sz),
+          new THREE.Vector3(faceDir * 0.25, 1.0, sz),
+          0.032,
+          matPolishedBrass
+        );
+        g.add(sideRail);
+
+        const frontPost = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.032, 1.02, 6), matPolishedBrass);
+        frontPost.position.set(faceDir * 0.25, 0.51, sz);
+        g.add(frontPost);
+      }
+
+      // Small glowing brass deck lantern
+      const lamp = new THREE.Mesh(new THREE.SphereGeometry(0.11, 8, 8), matAmberGlow);
+      lamp.position.set(backX, 1.14, 0.82);
+      g.add(lamp);
+
+      return g;
+    }
+
+    function buildSafetyNet() {
+      const netGroup = new THREE.Group();
+      const width = 14.6;
+      const depth = 6.2;
+      const baseY = 6.15;
+      const sag = 0.78;
+
+      // Subdivided woven rope mesh with smooth catenary sag
+      const netGeo = new THREE.PlaneGeometry(width, depth, 24, 12);
+      netGeo.rotateX(-Math.PI / 2);
+      const pos = netGeo.attributes.position;
+      for (let i = 0; i < pos.count; i++) {
+        const nx = pos.getX(i) / (width * 0.5);
+        const nz = pos.getZ(i) / (depth * 0.5);
+        const drop = (1 - nx * nx * 0.72) * (1 - nz * nz * 0.65) * sag;
+        pos.setY(i, baseY - drop);
+      }
+      netGeo.computeVertexNormals();
+
+      const netMat = new THREE.MeshStandardMaterial({
+        map: netTex,
+        transparent: true,
+        alphaTest: 0.22,
+        roughness: 0.9,
+        metalness: 0.05,
+        side: THREE.DoubleSide
+      });
+      const netMesh = new THREE.Mesh(netGeo, netMat);
+      netGroup.add(netMesh);
+
+      // 3D perimeter tension border ropes & diagonal guy-lines down to floor anchors / king-poles
+      const corners = [
+        new THREE.Vector3(-width * 0.5, baseY, -depth * 0.5),
+        new THREE.Vector3(width * 0.5, baseY, -depth * 0.5),
+        new THREE.Vector3(width * 0.5, baseY, depth * 0.5),
+        new THREE.Vector3(-width * 0.5, baseY, depth * 0.5)
+      ];
+
+      for (let i = 0; i < 4; i++) {
+        const cA = corners[i];
+        const cB = corners[(i + 1) % 4];
+        const mid = new THREE.Vector3().addVectors(cA, cB).multiplyScalar(0.5);
+        mid.y -= 0.26;
+        const borderCurve = new THREE.CatmullRomCurve3([cA, mid, cB]);
+        netGroup.add(new THREE.Mesh(new THREE.TubeGeometry(borderCurve, 16, 0.042, 6, false), matCable));
+
+        // Brass corner turnbuckle ring
+        const tb = new THREE.Mesh(new THREE.TorusGeometry(0.11, 0.03, 6, 12), matPolishedBrass);
+        tb.position.copy(cA);
+        netGroup.add(tb);
+
+        // Guy cable angled outward to arena floor stanchion
+        const anchor = new THREE.Vector3(
+          Math.sign(cA.x) * (POLE_X + 2.6),
+          0.35,
+          Math.sign(cA.z) * 5.6
+        );
+        netGroup.add(makeCylinderBetween(cA, anchor, 0.025, matCable, 6));
+
+        // Brass floor anchor bollard
+        const bollard = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.14, 0.55, 8), matDarkIron);
+        bollard.position.set(anchor.x, 0.275, anchor.z);
+        netGroup.add(bollard);
+
+        // Upper stabilizing guy cable to king-pole
+        const poleAnchor = new THREE.Vector3(Math.sign(cA.x) * POLE_X, 9.2, Math.sign(cA.z) * 0.5);
+        netGroup.add(makeCylinderBetween(cA, poleAnchor, 0.02, matCable, 6));
+      }
+
+      scene.add(netGroup);
+    }
+
+    // Articulated Steampunk Acrobats: shared materials & head-with-goggles builder
+    const matSkin = new THREE.MeshStandardMaterial({ color: 0xebd0b5, roughness: 0.62, metalness: 0.04 });
+    const matSuitCrimson = new THREE.MeshStandardMaterial({ color: 0xa61828, roughness: 0.48, metalness: 0.15 });
+    const matSuitGold = new THREE.MeshStandardMaterial({ color: 0xdca748, roughness: 0.28, metalness: 0.82 });
+    const matLeather = new THREE.MeshStandardMaterial({ color: 0x452214, roughness: 0.72, metalness: 0.1 });
+    const matRibbon = new THREE.MeshStandardMaterial({
+      color: 0xe6b655,
+      emissive: 0x422608,
+      emissiveIntensity: 0.25,
+      roughness: 0.5,
+      side: THREE.DoubleSide
+    });
+
+    function buildSteampunkHead(goggleLensMat) {
+      const headGroup = new THREE.Group();
+
+      // Head & leather aviator skullcap
+      const skull = new THREE.Mesh(new THREE.SphereGeometry(0.165, 14, 12), matSkin);
+      skull.castShadow = true;
+      headGroup.add(skull);
+
+      const cap = new THREE.Mesh(
+        new THREE.SphereGeometry(0.174, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.58),
+        matLeather
+      );
+      cap.position.y = 0.015;
+      cap.rotation.z = 0.18;
+      headGroup.add(cap);
+
+      // Leather goggle strap around head
+      const strap = new THREE.Mesh(new THREE.TorusGeometry(0.168, 0.022, 6, 18), matLeather);
+      strap.rotation.x = Math.PI / 2;
+      strap.position.y = 0.03;
+      headGroup.add(strap);
+
+      // Twin gleaming brass steampunk goggles facing +X
+      for (const gz of [-0.068, 0.068]) {
+        const ring = new THREE.Mesh(new THREE.CylinderGeometry(0.056, 0.056, 0.048, 12), matPolishedBrass);
+        ring.rotation.z = Math.PI / 2;
+        ring.position.set(0.155, 0.032, gz);
+        headGroup.add(ring);
+
+        const lens = new THREE.Mesh(new THREE.CircleGeometry(0.044, 10), goggleLensMat);
+        lens.rotation.y = Math.PI / 2;
+        lens.position.set(0.181, 0.032, gz);
+        headGroup.add(lens);
+      }
+
+      return headGroup;
+    }
+
+    function buildLimbSegment(length, rTop, rBot, material, cuffMat = null) {
+      const g = new THREE.Group();
+      const seg = new THREE.Mesh(new THREE.CapsuleGeometry((rTop + rBot) * 0.5, Math.max(0.05, length - rTop - rBot), 6, 10), material);
+      seg.position.y = -length * 0.5;
+      seg.castShadow = true;
+      g.add(seg);
+      if (cuffMat) {
+        const cuff = new THREE.Mesh(new THREE.CylinderGeometry(rBot * 1.18, rBot * 1.12, length * 0.28, 10), cuffMat);
+        cuff.position.y = -length * 0.78;
+        g.add(cuff);
+      }
+      return g;
+    }
+
+    function buildFlyerTrapeze() {
+      const pivotPos = new THREE.Vector3(-2.15, 16.4, 0);
+      const ropeLen = 5.0;
+      const barHalfW = 0.54;
+
+      const pivot = new THREE.Group();
+      pivot.position.copy(pivotPos);
+
+      // Twin suspension ropes from overhead beam down to trapeze bar
+      for (const rz of [-barHalfW + 0.06, barHalfW - 0.06]) {
+        const rope = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.022, ropeLen, 6), matCable);
+        rope.position.set(0, -ropeLen * 0.5, rz);
+        pivot.add(rope);
+
+        const ring = new THREE.Mesh(new THREE.TorusGeometry(0.075, 0.02, 6, 12), matPolishedBrass);
+        ring.position.set(0, -ropeLen, rz);
+        pivot.add(ring);
+      }
+
+      const barGroup = new THREE.Group();
+      barGroup.position.set(0, -ropeLen, 0);
+      pivot.add(barGroup);
+
+      // Polished brass trapeze bar
+      const bar = new THREE.Mesh(new THREE.CylinderGeometry(0.042, 0.042, barHalfW * 2.15, 12), matPolishedBrass);
+      bar.rotation.x = Math.PI / 2;
+      bar.castShadow = true;
+      barGroup.add(bar);
+
+      // Articulated Flyer hanging cleanly by both hands locked on the bar
+      const bodyPivot = new THREE.Group();
+      barGroup.add(bodyPivot);
+
+      // Arms from hands on bar (y=0) down to shoulders (y=-0.76)
+      for (const side of [-1, 1]) {
+        const hz = side * 0.24;
+        const hand = new THREE.Mesh(new THREE.SphereGeometry(0.062, 8, 8), matLeather);
+        hand.position.set(0, 0, hz);
+        bodyPivot.add(hand);
+
+        const forearm = buildLimbSegment(0.38, 0.048, 0.054, matSuitGold, matPolishedBrass);
+        forearm.position.set(0, -0.02, hz);
+        bodyPivot.add(forearm);
+
+        const upperArm = buildLimbSegment(0.38, 0.058, 0.054, matSuitCrimson);
+        upperArm.position.set(0, -0.39, hz * 0.96);
+        bodyPivot.add(upperArm);
+
+        // Steampunk brass shoulder pauldron
+        const pauldron = new THREE.Mesh(new THREE.SphereGeometry(0.095, 10, 8), matPolishedBrass);
+        pauldron.position.set(0, -0.76, side * 0.22);
+        bodyPivot.add(pauldron);
+      }
+
+      // Torso pivot at shoulder line (y = -0.76)
+      const torsoPivot = new THREE.Group();
+      torsoPivot.position.set(0, -0.76, 0);
+      bodyPivot.add(torsoPivot);
+
+      // Head with glowing teal steampunk goggles facing +X toward the catcher
+      const head = buildSteampunkHead(matTealLens);
+      head.position.set(0.05, 0.14, 0);
+      torsoPivot.add(head);
+
+      // Sculpted crimson torso & riveted brass corset harness
+      const chest = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.15, 0.44, 12), matSuitCrimson);
+      chest.position.y = -0.22;
+      chest.castShadow = true;
+      torsoPivot.add(chest);
+
+      const corset = new THREE.Mesh(new THREE.CylinderGeometry(0.165, 0.175, 0.24, 12), matPolishedBrass);
+      corset.position.y = -0.42;
+      torsoPivot.add(corset);
+
+      // Waist gear emblem & trailing gold silk sashes
+      const beltBuckle = new THREE.Mesh(new THREE.CylinderGeometry(0.065, 0.065, 0.04, 10), matCopper);
+      beltBuckle.rotation.z = Math.PI / 2;
+      beltBuckle.position.set(0.17, -0.48, 0);
+      torsoPivot.add(beltBuckle);
+
+      const ribbons = [];
+      for (const rz of [-0.11, 0.11]) {
+        const rPivot = new THREE.Group();
+        rPivot.position.set(-0.15, -0.5, rz);
+        const strip = new THREE.Mesh(new THREE.PlaneGeometry(0.11, 0.95), matRibbon);
+        strip.position.y = -0.47;
+        rPivot.add(strip);
+        torsoPivot.add(rPivot);
+        ribbons.push(rPivot);
+      }
+
+      // Hips & jointed legs
+      const hipPivot = new THREE.Group();
+      hipPivot.position.set(0, -0.56, 0);
+      torsoPivot.add(hipPivot);
+
+      const pelvis = new THREE.Mesh(new THREE.SphereGeometry(0.165, 10, 8), matSuitCrimson);
+      hipPivot.add(pelvis);
+
+      const knees = [];
+      for (const side of [-1, 1]) {
+        const thigh = buildLimbSegment(0.46, 0.088, 0.068, matSuitCrimson);
+        thigh.position.set(0, -0.02, side * 0.11);
+        hipPivot.add(thigh);
+
+        const kneePivot = new THREE.Group();
+        kneePivot.position.set(0, -0.46, 0);
+        thigh.add(kneePivot);
+
+        const kneeGuard = new THREE.Mesh(new THREE.SphereGeometry(0.068, 8, 8), matPolishedBrass);
+        kneePivot.add(kneeGuard);
+
+        const shin = buildLimbSegment(0.48, 0.062, 0.046, matLeather, matPolishedBrass);
+        kneePivot.add(shin);
+
+        // Pointed acrobatic boot tip
+        const boot = new THREE.Mesh(new THREE.ConeGeometry(0.048, 0.19, 8), matLeather);
+        boot.rotation.x = Math.PI;
+        boot.rotation.z = 0.22;
+        boot.position.set(0.03, -0.54, 0);
+        kneePivot.add(boot);
+
+        knees.push(kneePivot);
+      }
+
+      scene.add(pivot);
+      return { pivot, bodyPivot, torsoPivot, hipPivot, knees, head, ribbons };
+    }
+
+    function buildCatcherTrapeze() {
+      const pivotPos = new THREE.Vector3(4.15, 16.0, 0);
+      const ropeLen = 4.4;
+      const barHalfW = 0.56;
+
+      const pivot = new THREE.Group();
+      pivot.position.copy(pivotPos);
+
+      // Suspension cables from overhead rig down to catcher bar
+      for (const rz of [-barHalfW + 0.06, barHalfW - 0.06]) {
+        const rope = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.024, ropeLen, 6), matCable);
+        rope.position.set(0, -ropeLen * 0.5, rz);
+        pivot.add(rope);
+
+        const ring = new THREE.Mesh(new THREE.TorusGeometry(0.075, 0.02, 6, 12), matPolishedBrass);
+        ring.position.set(0, -ropeLen, rz);
+        pivot.add(ring);
+      }
+
+      const barGroup = new THREE.Group();
+      barGroup.position.set(0, -ropeLen, 0);
+      pivot.add(barGroup);
+
+      // Heavy brass catch-trapeze bar
+      const bar = new THREE.Mesh(new THREE.CylinderGeometry(0.046, 0.046, barHalfW * 2.15, 12), matPolishedBrass);
+      bar.rotation.x = Math.PI / 2;
+      bar.castShadow = true;
+      barGroup.add(bar);
+
+      // Catcher hanging UPSIDE-DOWN by hooked knees locked directly over the bar!
+      const catcherRoot = new THREE.Group();
+      barGroup.add(catcherRoot);
+
+      // Hooked knees over bar + shins tucked tightly behind bar (+X side)
+      for (const side of [-1, 1]) {
+        const lz = side * 0.14;
+        const kneePad = new THREE.Mesh(new THREE.SphereGeometry(0.075, 8, 8), matPolishedBrass);
+        kneePad.position.set(0.02, 0.05, lz);
+        catcherRoot.add(kneePad);
+
+        // Lower leg clamped securely over the back of the bar
+        const shin = buildLimbSegment(0.46, 0.064, 0.048, matLeather, matPolishedBrass);
+        shin.position.set(0.05, 0.04, lz);
+        shin.rotation.z = 0.42;
+        catcherRoot.add(shin);
+
+        // Thigh extending downward from bar to hanging hips
+        const thigh = buildLimbSegment(0.48, 0.078, 0.092, matSuitCrimson);
+        thigh.position.set(-0.02, 0.02, lz);
+        thigh.rotation.z = -0.1;
+        catcherRoot.add(thigh);
+      }
+
+      // Inverted torso hanging below hips (y = -0.48), arching out toward -X (the Flyer)
+      const torsoPivot = new THREE.Group();
+      torsoPivot.position.set(-0.06, -0.48, 0);
+      catcherRoot.add(torsoPivot);
+
+      const pelvis = new THREE.Mesh(new THREE.SphereGeometry(0.17, 10, 8), matSuitCrimson);
+      torsoPivot.add(pelvis);
+
+      const corset = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.16, 0.24, 12), matPolishedBrass);
+      corset.position.y = -0.18;
+      torsoPivot.add(corset);
+
+      const chest = new THREE.Mesh(new THREE.CylinderGeometry(0.17, 0.22, 0.44, 12), matSuitCrimson);
+      chest.position.y = -0.46;
+      chest.castShadow = true;
+      torsoPivot.add(chest);
+
+      // Head at bottom of inverted torso, upside-down and facing -X toward the Flyer
+      const head = buildSteampunkHead(matAmberGlow);
+      head.position.set(-0.06, -0.82, 0);
+      head.rotation.z = Math.PI - 0.32;
+      torsoPivot.add(head);
+
+      // Outstretched articulated catcher arms reaching toward -X
+      const arms = [];
+      for (const side of [-1, 1]) {
+        const shoulderPivot = new THREE.Group();
+        shoulderPivot.position.set(-0.04, -0.62, side * 0.24);
+        torsoPivot.add(shoulderPivot);
+
+        const pauldron = new THREE.Mesh(new THREE.SphereGeometry(0.095, 10, 8), matPolishedBrass);
+        shoulderPivot.add(pauldron);
+
+        const upperArm = buildLimbSegment(0.38, 0.06, 0.052, matSuitCrimson);
+        shoulderPivot.add(upperArm);
+
+        const elbowPivot = new THREE.Group();
+        elbowPivot.position.set(0, -0.38, 0);
+        upperArm.add(elbowPivot);
+
+        const forearm = buildLimbSegment(0.38, 0.05, 0.045, matSuitGold, matPolishedBrass);
+        elbowPivot.add(forearm);
+
+        const glove = new THREE.Mesh(new THREE.SphereGeometry(0.06, 8, 8), matLeather);
+        glove.position.set(0, -0.4, 0);
+        elbowPivot.add(glove);
+
+        // Aim arms forward toward -X
+        shoulderPivot.rotation.z = -1.18;
+        elbowPivot.rotation.z = -0.22;
+        arms.push({ shoulderPivot, elbowPivot });
+      }
+
+      scene.add(pivot);
+      return { pivot, catcherRoot, torsoPivot, head, arms };
+    }
+
+    function buildTrapezeArena() {
+      // Suspended brass trapeze launch platforms mounted high on both king-poles
+      scene.add(buildTrapezePlatform(-POLE_X + 1.35, 11.4, 1));
+      scene.add(buildTrapezePlatform(POLE_X - 1.35, 11.4, -1));
+
+      // Overhead rigging cross-beams supporting the trapeze pivots
+      for (const rx of [-2.15, 4.15]) {
+        const crossBeam = makeCylinderBetween(
+          new THREE.Vector3(rx, 16.45, -2.65),
+          new THREE.Vector3(rx, 16.45, 2.65),
+          0.085,
+          matRivetedBrass
+        );
+        scene.add(crossBeam);
+
+        // Diagonal cables up to ridge truss
+        for (const sz of [-2.4, 2.4]) {
+          scene.add(
+            makeCylinderBetween(
+              new THREE.Vector3(rx, 16.45, sz),
+              new THREE.Vector3(rx, canopyHeight(rx, 0) - 1.5, 0),
+              0.025,
+              matCable,
+              6
+            )
+          );
+        }
+      }
+
+      // Additional taut structural rigging guy-cables across the high big top
+      const cablePairs = [
+        [new THREE.Vector3(-POLE_X, 20.5, 0), new THREE.Vector3(-2.15, 16.45, -2.5)],
+        [new THREE.Vector3(-POLE_X, 20.5, 0), new THREE.Vector3(-2.15, 16.45, 2.5)],
+        [new THREE.Vector3(POLE_X, 20.5, 0), new THREE.Vector3(4.15, 16.45, -2.5)],
+        [new THREE.Vector3(POLE_X, 20.5, 0), new THREE.Vector3(4.15, 16.45, 2.5)],
+        [new THREE.Vector3(-POLE_X, 14.3, 0), new THREE.Vector3(-20.5, 9.6, -11.0)],
+        [new THREE.Vector3(-POLE_X, 14.3, 0), new THREE.Vector3(-20.5, 9.6, 11.0)],
+        [new THREE.Vector3(POLE_X, 14.3, 0), new THREE.Vector3(20.5, 9.6, -11.0)],
+        [new THREE.Vector3(POLE_X, 14.3, 0), new THREE.Vector3(20.5, 9.6, 11.0)]
+      ];
+      for (const [pA, pB] of cablePairs) {
+        scene.add(makeCylinderBetween(pA, pB, 0.022, matCable, 6));
+      }
+
+      buildSafetyNet();
+      flyerRig = buildFlyerTrapeze();
+      catcherRig = buildCatcherTrapeze();
+    }
+
+    // =========================================================================
+    // 11. DRAMATIC CIRCUS LIGHTING, VOLUMETRIC SPOTLIGHT CONES, STEAM & DUST
+    // =========================================================================
+    const spotlightRigs = [];
+    const volumetricUniforms = [];
+
+    function createVolumetricBeamMaterial(hexColor, length, opacity) {
+      const uniforms = {
+        uColor: { value: new THREE.Color(hexColor) },
+        uLength: { value: length },
+        uOpacity: { value: opacity },
+        uTime: { value: 0 }
+      };
+      volumetricUniforms.push(uniforms);
+
+      return new THREE.ShaderMaterial({
+        uniforms,
+        transparent: true,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+        side: THREE.DoubleSide,
+        vertexShader: `
+          varying vec3 vNormalView;
+          varying vec3 vViewDir;
+          varying vec3 vWorldPos;
+          varying float vBeamDist;
+          uniform float uLength;
+          void main() {
+            vBeamDist = clamp(position.z / max(uLength, 0.001), 0.0, 1.0);
+            vec4 worldPos = modelMatrix * vec4(position, 1.0);
+            vWorldPos = worldPos.xyz;
+            vec4 mvPosition = viewMatrix * worldPos;
+            vNormalView = normalize(normalMatrix * normal);
+            vViewDir = normalize(-mvPosition.xyz);
+            gl_Position = projectionMatrix * mvPosition;
+          }
+        `,
+        fragmentShader: `
+          varying vec3 vNormalView;
+          varying vec3 vViewDir;
+          varying vec3 vWorldPos;
+          varying float vBeamDist;
+          uniform vec3 uColor;
+          uniform float uOpacity;
+          uniform float uTime;
+          void main() {
+            float edge = abs(dot(normalize(vNormalView), normalize(vViewDir)));
+            float softEdge = pow(edge, 2.35);
+            float fadeIn = smoothstep(0.0, 0.07, vBeamDist);
+            float fadeOut = pow(1.0 - vBeamDist, 1.55);
+            float wisp = 0.78 + 0.22 * sin(vWorldPos.y * 0.65 - uTime * 0.75 + sin(vWorldPos.x * 0.35 + vWorldPos.z * 0.35) * 2.2);
+            float alpha = uOpacity * softEdge * fadeIn * fadeOut * wisp;
+            gl_FragColor = vec4(uColor, alpha);
+          }
+        `
+      });
+    }
+
+    function createSpotlightRig(origin, initialTarget, colorHex, intensity, coneRadius, coneLength, beamOpacity, castShadow) {
+      const rig = new THREE.Group();
+      rig.position.copy(origin);
+
+      // Riveted brass cylindrical theatrical spotlight housing aimed along +Z
+      const body = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.38, 0.95, 14), matRivetedBrass);
+      body.rotation.x = Math.PI / 2;
+      rig.add(body);
+
+      const hood = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.34, 0.36, 14, 1, true), matDarkIron);
+      hood.rotation.x = Math.PI / 2;
+      hood.position.z = 0.58;
+      rig.add(hood);
+
+      // Glowing spotlight lens
+      const lens = new THREE.Mesh(
+        new THREE.CircleGeometry(0.32, 14),
+        new THREE.MeshBasicMaterial({ color: colorHex })
+      );
+      lens.position.z = 0.48;
+      rig.add(lens);
+
+      // Volumetric smoky light cone extending along +Z from lens
+      const coneGeo = new THREE.ConeGeometry(coneRadius, coneLength, 28, 10, true);
+      coneGeo.translate(0, -coneLength * 0.5, 0);
+      coneGeo.rotateX(-Math.PI / 2);
+      const coneMat = createVolumetricBeamMaterial(colorHex, coneLength, beamOpacity);
+      const coneMesh = new THREE.Mesh(coneGeo, coneMat);
+      coneMesh.position.z = 0.45;
+      rig.add(coneMesh);
+
+      // Actual Three.js SpotLight
+      const spot = new THREE.SpotLight(colorHex, intensity, 46, Math.atan2(coneRadius, coneLength) * 1.05, 0.62, 1.15);
+      spot.position.copy(origin);
+      spot.target.position.copy(initialTarget);
+      if (castShadow) {
+        spot.castShadow = true;
+        spot.shadow.mapSize.set(1024, 1024);
+        spot.shadow.bias = -0.0005;
+        spot.shadow.normalBias = 0.04;
+        spot.shadow.camera.near = 2.0;
+        spot.shadow.camera.far = 36.0;
+      }
+
+      rig.lookAt(initialTarget);
+      scene.add(rig);
+      scene.add(spot);
+      scene.add(spot.target);
+
+      return { rig, spot, target: spot.target, origin: origin.clone() };
+    }
+
+    function buildLighting() {
+      // Moody warm overhead & crimson-ochre floor ambient bounce
+      const hemi = new THREE.HemisphereLight(0xffbe7d, 0x3a1416, 0.62);
+      scene.add(hemi);
+
+      // Warm glow rising softly from the sawdust center ring
+      const ringGlow = new THREE.PointLight(0xffb45c, 22, 24, 1.5);
+      ringGlow.position.set(0, 3.6, 0.8);
+      scene.add(ringGlow);
+
+      // Warm amber machinery accent lights near both king-poles
+      for (const side of [-1, 1]) {
+        const gearLight = new THREE.PointLight(0xff9c38, 16, 15, 1.6);
+        gearLight.position.set(side * (POLE_X - 1.4), 4.6, 2.2);
+        scene.add(gearLight);
+      }
+
+      // Warm amber backlit entrance portal glow
+      const portalLight = new THREE.PointLight(0xff9830, 26, 20, 1.5);
+      portalLight.position.set(0, 4.4, -15.2);
+      scene.add(portalLight);
+
+      // High canopy warm fill so the crimson-and-cream striped dome glows dramatically
+      const domeLight = new THREE.PointLight(0xffc978, 34, 34, 1.35);
+      domeLight.position.set(0, 16.5, 0);
+      scene.add(domeLight);
+
+      // 4 Hero Overhead Theatrical Brass Spotlights + Volumetric Cones:
+      // 2 Warm Amber + 2 Cool Atmospheric Teal for dramatic circus contrast!
+      spotlightRigs.push(
+        // 0: Warm amber hero beam sweeping center ring (shadow caster)
+        createSpotlightRig(
+          new THREE.Vector3(-8.4, 14.1, 2.8),
+          new THREE.Vector3(0.4, 0.2, 0.2),
+          0xffb64f,
+          155,
+          4.4,
+          20.5,
+          0.16,
+          true
+        ),
+        // 1: Dramatic cool teal beam sweeping the trapeze flyer & arena (shadow caster)
+        createSpotlightRig(
+          new THREE.Vector3(8.4, 14.3, -2.8),
+          new THREE.Vector3(-1.4, 10.6, 0.0),
+          0x3ee2e2,
+          135,
+          3.9,
+          18.5,
+          0.15,
+          true
+        ),
+        // 2: Warm amber aerial beam illuminating the catcher & upper trapeze
+        createSpotlightRig(
+          new THREE.Vector3(-6.2, 14.1, -2.75),
+          new THREE.Vector3(3.4, 10.8, 0.0),
+          0xffaa44,
+          110,
+          3.6,
+          17.0,
+          0.14,
+          false
+        ),
+        // 3: Secondary cool teal beam crossing toward the ring & left king-pole gears
+        createSpotlightRig(
+          new THREE.Vector3(7.6, 14.1, 2.75),
+          new THREE.Vector3(-2.6, 1.2, -0.8),
+          0x34d4dc,
+          115,
+          4.1,
+          20.0,
+          0.13,
+          false
+        )
+      );
+    }
+
+    // =========================================================================
+    // 12. RISING ANIMATED STEAM PUFFS & FLOATING GOLDEN DUST MOTES
+    // =========================================================================
+    const steamPuffs = [];
+    let dustPoints = null;
+
+    function buildAtmosphereParticles() {
+      // Rising translucent steam puffs emitted from the copper pressure valves
+      const puffCount = 42;
+      for (let i = 0; i < puffCount; i++) {
+        const mat = new THREE.SpriteMaterial({
+          map: steamTex,
+          color: 0xf4e4d4,
+          transparent: true,
+          opacity: 0.0,
+          depthWrite: false
+        });
+        const sprite = new THREE.Sprite(mat);
+        const emitter = steamEmitters[i % steamEmitters.length];
+        const life = Math.random();
+        sprite.position.copy(emitter);
+        scene.add(sprite);
+        steamPuffs.push({
+          sprite,
+          emitter,
+          life,
+          speed: 0.22 + Math.random() * 0.16,
+          driftX: (Math.random() - 0.5) * 0.55,
+          driftZ: (Math.random() - 0.5) * 0.55,
+          baseScale: 0.48 + Math.random() * 0.42
+        });
+      }
+
+      // Drifting sunlit/spotlight dust motes floating throughout the big top
+      const dustCount = 520;
+      const dPos = new Float32Array(dustCount * 3);
+      for (let i = 0; i < dustCount; i++) {
+        const r = Math.sqrt(Math.random()) * 17.5;
+        const a = Math.random() * Math.PI * 2;
+        dPos[i * 3] = Math.cos(a) * r;
+        dPos[i * 3 + 1] = 1.2 + Math.random() * 14.5;
+        dPos[i * 3 + 2] = Math.sin(a) * r;
+      }
+      const dGeo = new THREE.BufferGeometry();
+      dGeo.setAttribute('position', new THREE.BufferAttribute(dPos, 3));
+      const dMat = new THREE.PointsMaterial({
+        map: warmGlowTex,
+        color: 0xffe2a8,
+        size: 0.22,
+        transparent: true,
+        opacity: 0.52,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false
+      });
+      dustPoints = new THREE.Points(dGeo, dMat);
+      scene.add(dustPoints);
+    }
+
+    // =========================================================================
+    // 13. BUILD COMPLETE SCENE
+    // =========================================================================
+    buildTentInterior();
+    buildCenterRing();
+    buildBleachersAndEntrance();
+    buildKingPolesAndMachinery();
+    buildStringLights();
+    buildTrapezeArena();
+    buildLighting();
+    buildAtmosphereParticles();
+
+    // =========================================================================
+    // 14. ANIMATION LOOP & RESPONSIVE RESIZE
+    // =========================================================================
+    const clock = new THREE.Clock();
+
+    function clampCameraInsideTent() {
+      const r = Math.hypot(camera.position.x, camera.position.z);
+      const maxR = R_TENT - 2.6;
+      if (r > maxR && r > 0.001) {
+        const scale = maxR / r;
+        camera.position.x *= scale;
+        camera.position.z *= scale;
+      }
+      const ceilingY = canopyHeight(camera.position.x, camera.position.z) - 1.5;
+      camera.position.y = THREE.MathUtils.clamp(camera.position.y, 1.35, Math.max(2.0, ceilingY));
+    }
+
+    function animate() {
+      requestAnimationFrame(animate);
+      const dt = Math.min(clock.getDelta(), 0.05);
+      const t = clock.elapsedTime;
+
+      // 1. Interlocking clockwork winch gears & bobbing brass counterweights
+      for (const g of animatedGears) {
+        g.mesh.rotation[g.axis] += g.speed * dt;
+      }
+      for (const cw of animatedCounterweights) {
+        cw.mesh.position.y = cw.baseY + Math.sin(t * 0.7 + cw.phase) * 0.65;
+      }
+
+      // 2. Synchronized Trapeze Acrobat Choreography (Flyer + Upside-down Catcher)
+      const omega = 1.38; // Graceful realistic pendulum frequency (~4.55s period)
+      const swingPhase = t * omega;
+
+      if (flyerRig) {
+        const flyerAngle = Math.sin(swingPhase) * 0.56;
+        const flyerVel = Math.cos(swingPhase);
+        flyerRig.pivot.rotation.z = flyerAngle;
+        // Natural wrist/body inertial lag & graceful mid-air arch
+        flyerRig.bodyPivot.rotation.z = -flyerVel * 0.24 + flyerAngle * 0.14;
+        flyerRig.torsoPivot.rotation.z = Math.sin(swingPhase - 0.45) * 0.22;
+        flyerRig.hipPivot.rotation.z = Math.sin(swingPhase - 0.75) * 0.36 - 0.1;
+        for (const knee of flyerRig.knees) {
+          knee.rotation.z = -0.18 - Math.max(0, Math.sin(swingPhase - 0.35)) * 0.52;
+        }
+        flyerRig.head.rotation.z = -flyerAngle * 0.35;
+        for (let i = 0; i < flyerRig.ribbons.length; i++) {
+          flyerRig.ribbons[i].rotation.z = -flyerVel * 0.65 + Math.sin(t * 4.5 + i) * 0.16;
+        }
+      }
+
+      if (catcherRig) {
+        // Counter-phase synchronized pendulum arc: catcher reaches left as flyer swings right
+        const catcherAngle = -Math.sin(swingPhase + 0.18) * 0.32;
+        const reachFactor = Math.max(0, Math.sin(swingPhase)); // Peaks at closest approach
+        catcherRig.pivot.rotation.z = catcherAngle;
+        catcherRig.torsoPivot.rotation.z = -0.26 - reachFactor * 0.22 - catcherAngle * 0.35;
+        for (const arm of catcherRig.arms) {
+          arm.shoulderPivot.rotation.z = -1.12 - reachFactor * 0.28;
+          arm.elbowPivot.rotation.z = -0.28 + reachFactor * 0.18;
+        }
+      }
+
+      // 3. Sweeping theatrical spotlight cones & swiveling brass housings
+      for (const u of volumetricUniforms) {
+        u.uTime.value = t;
+      }
+
+      if (spotlightRigs.length >= 4) {
+        // Spotlight 0 (Warm Amber): gently sweeps the sawdust center ring
+        const s0 = spotlightRigs[0];
+        s0.target.position.set(Math.sin(t * 0.42) * 2.6, 0.2, Math.cos(t * 0.36) * 1.9);
+        s0.rig.lookAt(s0.target.position);
+
+        // Spotlight 1 (Cool Teal): tracks the swinging flyer smoothly
+        const s1 = spotlightRigs[1];
+        const flyerX = -2.15 + Math.sin(swingPhase) * 2.85;
+        const flyerY = 11.1 + (1 - Math.cos(Math.sin(swingPhase) * 0.56)) * 2.5;
+        s1.target.position.set(flyerX, flyerY - 0.6, Math.sin(t * 0.5) * 0.35);
+        s1.rig.lookAt(s1.target.position);
+
+        // Spotlight 2 (Warm Amber): tracks the upside-down catcher
+        const s2 = spotlightRigs[2];
+        const catcherX = 4.15 - Math.sin(swingPhase + 0.18) * 1.45;
+        s2.target.position.set(catcherX, 10.6, Math.cos(t * 0.48) * 0.35);
+        s2.rig.lookAt(s2.target.position);
+
+        // Spotlight 3 (Cool Teal): sweeps opposite arc across ring & machinery
+        const s3 = spotlightRigs[3];
+        s3.target.position.set(-2.2 + Math.cos(t * 0.38) * 2.8, 1.4 + Math.sin(t * 0.5) * 0.9, -0.6 + Math.sin(t * 0.31) * 2.1);
+        s3.rig.lookAt(s3.target.position);
+      }
+
+      // 4. Rising animated steam puffs from copper relief valves
+      for (const p of steamPuffs) {
+        p.life += dt * p.speed;
+        if (p.life >= 1.0) {
+          p.life -= 1.0;
+        }
+        const l = p.life;
+        p.sprite.position.set(
+          p.emitter.x + p.driftX * l * 2.1 + Math.sin(t * 1.4 + l * 6) * 0.14,
+          p.emitter.y + l * 3.8,
+          p.emitter.z + p.driftZ * l * 2.1
+        );
+        const sc = p.baseScale * (0.45 + l * 2.35);
+        p.sprite.scale.set(sc, sc, 1);
+        const alpha = Math.sin(l * Math.PI) * 0.32;
+        p.sprite.material.opacity = alpha;
+      }
+
+      // 5. Subtle Edison festoon warmth shimmer & drifting golden dust
+      for (let i = 0; i < bulbGlowSprites.length; i++) {
+        const b = bulbGlowSprites[i];
+        const s = 0.84 + 0.1 * Math.sin(t * 3.2 + b.phase);
+        b.sprite.scale.set(s, s, 1);
+      }
+      if (dustPoints) {
+        dustPoints.rotation.y = t * 0.018;
+        dustPoints.position.y = Math.sin(t * 0.35) * 0.25;
+      }
+
+      controls.update();
+      clampCameraInsideTent();
+      renderer.render(scene, camera);
+    }
+
+    animate();
+
+    window.addEventListener('resize', () => {
+      camera.aspect = window.innerWidth / window.innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(window.innerWidth, window.innerHeight);
+    });
+  </script>
+</body>
+</html>
