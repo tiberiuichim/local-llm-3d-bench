@@ -1,5 +1,5 @@
 {
-  "generated_iso": "2026-12-30 16:52 UTC",
+  "generated_iso": "2026-12-30 17:11 UTC",
   "hardware": "3\u00d7 NVIDIA RTX 3090 (72 GiB VRAM) \u00b7 Intel i9-12900KF \u00b7 123 GiB RAM \u00b7 Local vs Cloud Baselines",
   "repo_url": "https://github.com/tiberiuichim/local-llm-3d-bench",
   "scenes": [
